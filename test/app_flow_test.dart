@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:fread/app.dart';
+import 'package:fread/core/app_config.dart';
 import 'package:fread/models/book.dart';
 import 'package:fread/models/reading_settings.dart';
 import 'package:fread/screens/reader/reader_page.dart';
@@ -243,22 +244,47 @@ void main() {
     // 返回主面板，进入排版设置
     await tester.tap(find.byTooltip('返回上一级'));
     await tester.pump();
+    // 主面板：AI拆分 / 角色管理 / 朗读引擎 横向排列在「排版设置」下方
+    await tester.ensureVisible(find.text('AI拆分'));
+    await tester.pump();
+    final aiCenter = tester.getCenter(find.text('AI拆分'));
+    final rolesCenter = tester.getCenter(find.text('角色管理'));
+    final voiceCenter = tester.getCenter(find.text('朗读引擎'));
+    final typographyCenter = tester.getCenter(find.text('排版设置'));
+    expect((aiCenter.dy - rolesCenter.dy).abs(), lessThan(1.0));
+    expect((aiCenter.dy - voiceCenter.dy).abs(), lessThan(1.0));
+    expect(aiCenter.dx, lessThan(rolesCenter.dx));
+    expect(rolesCenter.dx, lessThan(voiceCenter.dx));
+    expect(aiCenter.dy, greaterThan(typographyCenter.dy));
+    InkWell featureInk(String key) => tester.widget<InkWell>(
+          find.descendant(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byType(InkWell),
+          ),
+        );
+    expect(featureInk('reader-feature-ai-split').onTap, isNotNull);
+    expect(featureInk('reader-feature-roles').onTap, isNull);
+    expect(featureInk('reader-feature-voice').onTap, isNull);
+
+    // 进入排版设置：三个功能入口不属于排版设置内部
     await tester.tap(find.text('排版设置'));
     await pumpFrames(tester);
     expect(find.text('页边距'), findsOneWidget);
     expect(find.text('自定义'), findsWidgets);
+    expect(find.text('AI拆分'), findsNothing);
+    expect(find.text('角色管理'), findsNothing);
+    expect(find.text('朗读引擎'), findsNothing);
     // 行距预设「大」
     await tester.tap(find.text('大'));
     await tester.pump();
     expect(services.settings.reader.lineHeight, 2.05);
     // 段落间距滑杆存在（两个「行距」标签之一 + 「段距」）
     expect(find.text('段距'), findsOneWidget);
-    // 排版设置下方新增功能入口
-    expect(find.text('AI拆分'), findsOneWidget);
-    expect(find.text('角色管理'), findsOneWidget);
-    expect(find.text('朗读引擎'), findsOneWidget);
 
-    // 点击 AI拆分 进入设置栏：默认关闭、开关不可打开、API Key 与其它入口灰色不可用
+    // 返回主面板，点击 AI拆分 进入设置栏：默认关闭、开关不可打开、API Key 与其它入口灰色不可用
+    await tester.tap(find.byTooltip('返回上一级'));
+    await tester.pump();
+    expect(find.text('排版设置'), findsOneWidget);
     await tester.ensureVisible(find.text('AI拆分'));
     await tester.pump();
     await tester.tap(find.text('AI拆分'));
@@ -282,13 +308,12 @@ void main() {
       findsNothing,
     );
 
-    // 返回排版设置，再返回设置主面板
+    // 返回后回到设置主面板（不是排版设置内部）
     await tester.tap(find.byTooltip('返回上一级'));
     await tester.pump();
-    expect(find.text('页边距'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('返回上一级'));
-    await tester.pump();
+    expect(find.text('排版设置'), findsOneWidget);
+    expect(find.text('页边距'), findsNothing);
+    expect(find.text('关闭（暂未开放）'), findsNothing);
     // 内存设置统一出口（设置写入文件由 tearDown 中的 flush 完成）
     await tester.pump(const Duration(milliseconds: 300));
     expect(services.settings.reader.pageTurnMode, PageTurnMode.slide);
@@ -378,7 +403,7 @@ void main() {
     expect(services.settings.reader.backgroundColor, 0xFFF4ECD8);
   });
 
-  testWidgets('滚动模式：章节末尾继续向下滚动直接进入下一章', (tester) async {
+  testWidgets('滚动模式：章节连续衔接，同一屏上下同时显示第一章与第二章', (tester) async {
     setSurface(tester, const Size(700, 700));
     await tester.pumpWidget(ReadingApp(services: services));
     await tester.pumpAndSettle();
@@ -388,23 +413,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
 
-    final pointer = TestPointer(tester.nextPointer, ui.PointerDeviceKind.mouse);
-    final center = tester.getCenter(find.byType(ReaderPage));
-    await tester.sendEventToBinding(pointer.hover(center));
-    await tester.pump();
+    // 连续滚动列表：不再有“继续下滑进入下一章”的断点/按钮。
+    expect(find.text('继续下滑进入下一章'), findsNothing);
 
-    bool chapter2Visible() => tester
+    bool visibleText(String snippet) => tester
         .widgetList<Text>(find.byType(Text))
-        .any((s) => (s.textSpan?.toPlainText() ?? s.data ?? '').contains('这是第二章的内容'));
-
-    // 短章节整章在屏幕内，底部直接显示“继续下滑进入下一章”
-    expect(find.text('继续下滑进入下一章'), findsOneWidget);
-
-    // 在末尾继续向下滚轮：不需要点击按钮，应直接进入下一章
-    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(chapter2Visible(), isTrue);
+        .any((s) => (s.textSpan?.toPlainText() ?? s.data ?? '').contains(snippet));
+    expect(visibleText('这是第一段的结束'), isTrue);
+    expect(visibleText('这是第二章的内容'), isTrue);
+    final first = tester.getTopLeft(
+      find.textContaining('这是第一段的结束'),
+    );
+    final second = tester.getTopLeft(
+      find.textContaining('这是第二章的内容'),
+    );
+    expect(first.dy, lessThan(second.dy));
 
     await exitReaderByBack(tester);
     expect(find.byType(ReaderPage), findsNothing);
@@ -509,7 +532,7 @@ void main() {
     expect(find.byType(ReaderPage), findsNothing);
   });
 
-  testWidgets('滚动模式：章节开头继续向上滚动进入上一章末尾', (tester) async {
+  testWidgets('滚动模式：章节开头继续向上滚动可看到上一章末尾', (tester) async {
     setSurface(tester, const Size(700, 700));
     services.library.updateProgress(
       book.id,
@@ -534,10 +557,73 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 500));
     expect(readerHas('第60段测试内容'), isTrue);
-    expect(readerHas('重逢后的第1段内容'), isFalse);
 
     await exitReaderByBack(tester);
     expect(find.byType(ReaderPage), findsNothing);
   });
-}
 
+  testWidgets('分页模式：章节边界同一页上下同时显示第一章末尾与第二章开头', (tester) async {
+    setSurface(tester, const Size(700, 700));
+    services.settings.updateReader(
+      (r) => r.copyWith(pageTurnMode: PageTurnMode.slide),
+    );
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    Rect? visibleTextRect(String snippet) {
+      for (final element in find.byType(Text).evaluate()) {
+        final widget = element.widget as Text;
+        final value = widget.textSpan?.toPlainText() ?? widget.data ?? '';
+        if (!value.contains(snippet)) continue;
+        final render = element.renderObject;
+        if (render is! RenderBox || !render.hasSize || !render.attached) {
+          continue;
+        }
+        final rect = render.localToGlobal(Offset.zero) & render.size;
+        final onScreen = rect.right > 0 &&
+            rect.left < 700 &&
+            rect.bottom > 0 &&
+            rect.top < 700;
+        if (onScreen) return rect;
+      }
+      return null;
+    }
+
+    Rect? firstChapterEnd;
+    Rect? secondChapterStart;
+    for (var i = 0; i < 30; i++) {
+      firstChapterEnd = visibleTextRect('第60段测试内容');
+      secondChapterStart = visibleTextRect('重逢后的第1段内容');
+      if (firstChapterEnd != null && secondChapterStart != null) break;
+      await tester.tapAt(const Offset(630, 300));
+      await tester.pump(const Duration(milliseconds: 360));
+    }
+    // 同一屏（同一页）上半部分为第一章末尾，下半部分为第二章开头。
+    expect(firstChapterEnd, isNotNull, reason: '应能看到第一章第 60 段结尾');
+    expect(secondChapterStart, isNotNull, reason: '应能看到第二章开头');
+    expect(firstChapterEnd!.top, lessThan(secondChapterStart!.top));
+    expect(firstChapterEnd.bottom, lessThanOrEqualTo(700.5));
+    expect(secondChapterStart.bottom, lessThanOrEqualTo(700.5));
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('关于页显示 1.0.0.0 版本与 GitHub 仓库地址', (tester) async {
+    setSurface(tester, const Size(900, 760));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设定'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('关于'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关于'));
+    await tester.pumpAndSettle();
+    expect(find.text('版本 1.0.0.0 · 支持 Windows 与 Android'), findsOneWidget);
+    expect(find.text('GitHub 仓库'), findsOneWidget);
+    expect(find.text('https://github.com/FSYL001/FReadBook'), findsOneWidget);
+    expect(AppConfig.github, 'https://github.com/FSYL001/FReadBook');
+    expect(AppConfig.version, '1.0.0.0');
+  });
+}

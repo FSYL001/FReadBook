@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart'
     show PointerScrollEvent, PointerSignalEvent, kPrimaryButton;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -76,11 +77,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   int _scrollInitialIndex = 0;
   double _scrollInitialAlignment = 0;
   bool _scrollListenerAttached = false;
-  bool _scrollAtBottom = false;
-  bool _scrollAtTop = false;
-  double _bottomOverscroll = 0;
-  double _topOverscroll = 0;
-  bool _autoAdvancingChapter = false;
+  /// 滚动模式使用的全书扁平列表：每项对应某章某段，章节间连续无断点。
+  List<({int chapterIndex, int blockIndex})> _scrollItems = const [];
+  /// 滚动列表首次布局后需要精确跳到的全局下标（initialScrollIndex 在长列表中
+  /// 受估算高度影响可能有偏差，用 jumpTo 对齐）。
+  int? _pendingScrollTarget;
+  /// 程序化跳转/首次定位后的短暂锁定：等待列表布局校正结束，
+  /// 避免把“目标章在列表末尾被回弹到最大滚动位置”误判为用户滚到了上一章。
+  bool _ignoreScrollPositionUpdates = false;
 
   // 分页模式
   List<PagedPage> _pages = const [];
@@ -90,9 +94,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   final Map<String, ({int width, int height})> _imageSizes = {};
   int _imageDimVersion = 0;
   bool _loadingImageDims = false;
+  bool _imageDimsRequestedAgain = false;
   PageTurnMode? _lastPageMode;
   int _pagedWheelAccum = 0;
   DateTime? _lastPagedWheelTurn;
+  /// 当前分页窗口覆盖的章节范围 [start, end)，窗口内的章节连续分页，
+  /// 页面可以跨越章节边界（上半页上一章、下半页下一章）。
+  int _pagedWindowStart = -1;
+  int _pagedWindowEnd = -1;
+  int _pendingPageTurn = 0;
+  bool _pageTurnScheduled = false;
 
   // 书内链接（EPUB 目录等）
   final Map<String, GlobalKey> _linkKeys = {};
@@ -240,14 +251,24 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         }
       }
       final blockIndex = chapter.blockIndexForOffset(offset);
+      final items = <({int chapterIndex, int blockIndex})>[];
+      for (var i = 0; i < content.chapters.length; i++) {
+        for (var b = 0; b < content.chapters[i].blocks.length; b++) {
+          items.add((chapterIndex: i, blockIndex: b));
+        }
+      }
       _content = content;
+      _scrollItems = items;
       _chapterIndex = ci;
       _currentCharOffset = offset;
       _currentChapterProgress = chapter.plainText.isEmpty ? 0 : offset / chapter.plainText.length;
-      _scrollInitialIndex = blockIndex < 0 ? 0 : blockIndex;
+      _scrollInitialIndex = _scrollGlobalIndexFor(
+        ci,
+        blockIndex < 0 ? 0 : blockIndex,
+      );
+      _pendingScrollTarget = _scrollInitialIndex;
       _scrollInitialAlignment = 0.0;
       _scrollResetCounter = 0;
-      _bottomOverscroll = 0;
       _progressNotifier.value = content.progressOf(ci, offset);
       if (!_scrollListenerAttached) {
         _positionsListener.itemPositions.addListener(_onScrollPositions);
@@ -413,6 +434,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   void _onPointerDown(PointerDownEvent e) {
     // 只响应主按键：右键/中键留给文字选择、上下文菜单等，不当作翻页或呼出菜单。
     if ((e.buttons & kPrimaryButton) == 0) return;
+    // 用户开始触碰/拖动正文：结束程序化定位后的进度锁。
+    _ignoreScrollPositionUpdates = false;
     if (_activePointer == null) {
       _activePointer = e.pointer;
       _downPos = e.localPosition;
@@ -468,35 +491,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 鼠标滚轮 / 触控板滚轮在章节末尾继续下滑时，直接进入下一章。
+  /// 分页模式：滚轮翻页；滚动模式交给连续滚动列表自行处理。
   void _onPointerSignal(PointerSignalEvent e) {
     if (e is! PointerScrollEvent) return;
     if (_content == null) return;
+    _ignoreScrollPositionUpdates = false;
     final settings = context.read<SettingsService>().reader;
     final dy = e.scrollDelta.dy;
     if (dy == 0) return;
-    if (settings.pageTurnMode == PageTurnMode.scroll) {
-      if (dy > 0) {
-        _topOverscroll = 0;
-        if (_scrollAtBottom || _isScrollFooterVisible()) {
-          _bottomOverscroll += dy;
-          if (_bottomOverscroll >= 36) {
-            _bottomOverscroll = 0;
-            _requestNextChapterFromScroll();
-          }
-        }
-      } else {
-        _bottomOverscroll = 0;
-        if (_scrollAtTop || _isScrollTopVisible()) {
-          _topOverscroll += -dy;
-          if (_topOverscroll >= 36) {
-            _topOverscroll = 0;
-            _requestPrevChapterFromScroll();
-          }
-        }
-      }
-      return;
-    }
+    if (settings.pageTurnMode == PageTurnMode.scroll) return;
     // 分页模式：滚轮向下翻下一页、向上翻上一页；节流，避免一次滚动翻多页。
     _pagedWheelAccum += dy.round();
     final now = DateTime.now();
@@ -509,31 +512,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       _turnPage(delta);
       if (_menuVisible) _restartMenuTimer();
     }
-  }
-
-  bool _isScrollTopVisible() {
-    for (final position in _positionsListener.itemPositions.value) {
-      if (position.index == 0 &&
-          position.itemLeadingEdge >= -0.01 &&
-          position.itemLeadingEdge <= 0.16) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// 章节末尾的「继续下滑进入下一章」是否已经出现在视口中。
-  bool _isScrollFooterVisible() {
-    final content = _content;
-    if (content == null || _chapterIndex >= content.chapters.length) return false;
-    final chapter = content.chapters[_chapterIndex];
-    final footerIndex = chapter.blocks.length;
-    for (final position in _positionsListener.itemPositions.value) {
-      if (position.index == footerIndex && position.itemLeadingEdge < 1.0) {
-        return true;
-      }
-    }
-    return false;
   }
 
   void _handleTap(Offset localPos, double layoutWidth) {
@@ -576,20 +554,24 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final settings = context.read<SettingsService>().reader;
     if (settings.pageTurnMode == PageTurnMode.scroll) return;
     final target = _pageIndex + delta;
-    if (target < 0) {
-      if (_chapterIndex > 0) {
-        _goToChapter(_chapterIndex - 1, toEnd: true);
-      } else {
-        _showReaderSnack('已经是第一页了');
+    if (target < 0 || target >= _pages.length) {
+      if (!_extendPagedWindow(delta)) {
+        _showReaderSnack(delta < 0 ? '已经是第一页了' : '已经是最后一页了');
+        return;
       }
-      return;
-    }
-    if (target >= _pages.length) {
-      if (_chapterIndex < content.chapters.length - 1) {
-        _goToChapter(_chapterIndex + 1, offset: 0);
-      } else {
-        _showReaderSnack('已经是最后一页了');
+      // 窗口扩展后页面索引会变化；等重建完成再继续这次翻页。
+      _pendingPageTurn += delta;
+      if (!_pageTurnScheduled) {
+        _pageTurnScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _pageTurnScheduled = false;
+          if (!mounted) return;
+          final pending = _pendingPageTurn;
+          _pendingPageTurn = 0;
+          if (pending != 0) _turnPage(pending);
+        });
       }
+      setState(() {});
       return;
     }
     final controller = _pageController;
@@ -612,9 +594,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   void _applyPagedPosition(int index) {
     final content = _content;
     if (content == null || index < 0 || index >= _pages.length) return;
-    final chapter = content.chapters[_chapterIndex];
+    final page = _pages[index];
+    final ci = page.startChapterIndex.clamp(0, content.chapters.length - 1);
+    final chapter = content.chapters[ci];
+    final offset = page.startCharOffset.clamp(0, chapter.plainText.length);
     _pageIndex = index;
-    final offset = _pages[index].startCharOffset.clamp(0, chapter.plainText.length);
+    _chapterIndex = ci;
     _currentCharOffset = offset;
     _currentChapterProgress = chapter.plainText.isEmpty
         ? 0
@@ -624,8 +609,92 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   void _onPageChanged(int index) {
     if (index < 0 || index >= _pages.length) return;
+    final oldChapter = _chapterIndex;
     _applyPagedPosition(index);
     _scheduleSave();
+    if (oldChapter != _chapterIndex && mounted) setState(() {});
+    _extendPagedWindowNearEdge();
+  }
+
+  /// 调整分页窗口边界：向前后追加章节，保证翻页不会在章节边界处“跳章”。
+  ///
+  /// [direction]：-1 向上一页扩展，1 下一页扩展。
+  bool _extendPagedWindow(int direction) {
+    final content = _content;
+    if (content == null || content.chapters.isEmpty) return false;
+    var changed = false;
+    if (direction < 0 && _pagedWindowStart > 0) {
+      _pagedWindowStart = math.max(0, _pagedWindowStart - 3);
+      changed = true;
+    } else if (direction > 0 && _pagedWindowEnd < content.chapters.length) {
+      _pagedWindowEnd = math.min(content.chapters.length, _pagedWindowEnd + 3);
+      changed = true;
+    }
+    if (!changed) return false;
+    _paginationKey = '';
+    unawaited(_ensureImageDims());
+    return true;
+  }
+
+  /// 提前在翻到末尾/开头前扩展窗口，避免单击式翻页正好落到边界。
+  void _extendPagedWindowNearEdge() {
+    final content = _content;
+    if (content == null || _pages.isEmpty) return;
+    if (context.read<SettingsService>().reader.pageTurnMode ==
+        PageTurnMode.scroll) {
+      return;
+    }
+    var changed = false;
+    if (_pageIndex <= 2 && _pagedWindowStart > 0) {
+      _pagedWindowStart = math.max(0, _pagedWindowStart - 2);
+      changed = true;
+    }
+    if (_pageIndex >= _pages.length - 3 &&
+        _pagedWindowEnd < content.chapters.length) {
+      _pagedWindowEnd = math.min(content.chapters.length, _pagedWindowEnd + 3);
+      changed = true;
+    }
+    if (!changed) return;
+    _paginationKey = '';
+    unawaited(_ensureImageDims());
+    if (mounted) setState(() {});
+  }
+
+  /// 把（章节, 段落下标）换算为连续滚动列表里的全局下标。
+  int _scrollGlobalIndexFor(int chapterIndex, int blockIndex) {
+    final content = _content;
+    if (content == null || content.chapters.isEmpty) return 0;
+    final ci = chapterIndex.clamp(0, content.chapters.length - 1);
+    var index = 0;
+    for (var i = 0; i < ci; i++) {
+      index += content.chapters[i].blocks.length;
+    }
+    final chapter = content.chapters[ci];
+    if (chapter.blocks.isNotEmpty) {
+      index += blockIndex.clamp(0, chapter.blocks.length - 1);
+    }
+    if (_scrollItems.isNotEmpty) {
+      index = index.clamp(0, _scrollItems.length - 1);
+    }
+    return index;
+  }
+
+  void _schedulePendingScrollJump() {
+    if (_pendingScrollTarget == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = _pendingScrollTarget;
+      if (target == null || _content == null || _scrollItems.isEmpty) return;
+      if (_lastPageMode != PageTurnMode.scroll) return;
+      _pendingScrollTarget = null;
+      _ignoreScrollPositionUpdates = true;
+      if (_scrollController.isAttached) {
+        _scrollController.jumpTo(
+          index: target.clamp(0, _scrollItems.length - 1),
+          alignment: 0,
+        );
+      }
+    });
   }
 
   void _goToChapter(int index, {int offset = 0, bool toEnd = false}) {
@@ -637,12 +706,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final blockIdx = chapter.blockIndexForOffset(targetOffset);
     _saveProgress();
     _scrollResetCounter++;
-    _scrollInitialIndex = chapter.blocks.isEmpty ? 0 : blockIdx.clamp(0, chapter.blocks.length - 1);
+    _scrollInitialIndex = _scrollGlobalIndexFor(
+      target,
+      chapter.blocks.isEmpty ? 0 : blockIdx.clamp(0, chapter.blocks.length - 1),
+    );
+    _pendingScrollTarget = _scrollInitialIndex;
     _scrollInitialAlignment = 0.0;
-    _scrollAtBottom = false;
-    _scrollAtTop = false;
-    _bottomOverscroll = 0;
-    _topOverscroll = 0;
     _paginationKey = '';
     _selectionText = '';
     _pagedWheelAccum = 0;
@@ -685,92 +754,23 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // 滚动模式位置监听
   // ---------------------------------------------------------------------------
 
+  /// 用户主动滚动时解除程序化跳转的进度锁；键盘/触控/滚轮均可触发。
   bool _handleScrollNotification(ScrollNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    final atBottom = notification.metrics.extentAfter <= 0.5;
-    final atTop = notification.metrics.extentBefore <= 0.5;
-    if (atBottom != _scrollAtBottom) {
-      _scrollAtBottom = atBottom;
-      _onScrollPositions();
-    }
-    _scrollAtTop = atTop;
-    if (notification is OverscrollNotification) {
-      if (notification.overscroll > 0 && _scrollAtBottom) {
-        _bottomOverscroll += notification.overscroll;
-        if (_bottomOverscroll >= 48) {
-          _bottomOverscroll = 0;
-          _requestNextChapterFromScroll();
-        }
-      } else if (notification.overscroll < 0) {
-        _bottomOverscroll = 0;
-        if (_scrollAtTop) {
-          _topOverscroll += -notification.overscroll;
-          if (_topOverscroll >= 48) {
-            _topOverscroll = 0;
-            _requestPrevChapterFromScroll();
-          }
-        }
-      }
-    } else if (notification is ScrollUpdateNotification) {
-      final delta = notification.scrollDelta ?? 0;
-      if (delta < 0) _bottomOverscroll = 0;
-      if (delta > 0) _topOverscroll = 0;
+    if (notification is UserScrollNotification &&
+            notification.direction != ScrollDirection.idle ||
+        notification is ScrollUpdateNotification &&
+            notification.dragDetails != null) {
+      _ignoreScrollPositionUpdates = false;
     }
     return false;
   }
 
-  /// 章节末尾继续下滑：延迟到当前帧结束再切到下一章，避免在滚动通知中重建列表。
-  void _requestNextChapterFromScroll() {
-    if (_autoAdvancingChapter) return;
-    final content = _content;
-    if (content == null || _chapterIndex >= content.chapters.length - 1) return;
-    _autoAdvancingChapter = true;
-    // 用 microtask 在滚轮/滚动通知处理结束后再切章；不能只用 addPostFrameCallback，
-    // 因为那不会主动请求一帧，空闲时回调可能一直不执行。
-    Future<void>.microtask(() {
-      _autoAdvancingChapter = false;
-      if (!mounted) return;
-      final c = _content;
-      if (c == null || _chapterIndex >= c.chapters.length - 1) return;
-      _hideMenu();
-      _goToChapter(_chapterIndex + 1, offset: 0);
-    });
-  }
-
-  /// 章节开头继续向上滚：进入上一章末尾，来回阅读不再需要手动点「上一章」。
-  void _requestPrevChapterFromScroll() {
-    if (_autoAdvancingChapter) return;
-    final content = _content;
-    if (content == null || _chapterIndex <= 0) return;
-    _autoAdvancingChapter = true;
-    Future<void>.microtask(() {
-      _autoAdvancingChapter = false;
-      if (!mounted) return;
-      final c = _content;
-      if (c == null || _chapterIndex <= 0) return;
-      _hideMenu();
-      _goToChapter(_chapterIndex - 1, toEnd: true);
-    });
-  }
-
   void _onScrollPositions() {
     final content = _content;
-    if (content == null) return;
-    if (_chapterIndex >= content.chapters.length) return;
-    final chapter = content.chapters[_chapterIndex];
-    if (chapter.blocks.isEmpty) return;
-    if (_scrollAtBottom) {
-      final endOffset = chapter.plainText.length;
-      if (endOffset != _currentCharOffset) {
-        _currentCharOffset = endOffset;
-        _currentChapterProgress = 1;
-        _syncProgressNotifier();
-        _scheduleSave();
-      }
-      return;
-    }
+    if (content == null || content.chapters.isEmpty) return;
+    if (_pendingScrollTarget != null || _ignoreScrollPositionUpdates) return;
     final positions = _positionsListener.itemPositions.value;
-    if (positions.isEmpty) return;
+    if (positions.isEmpty || _scrollItems.isEmpty) return;
     ItemPosition? top;
     for (final p in positions) {
       if (p.itemTrailingEdge > 0.01 && p.itemLeadingEdge < 1.0) {
@@ -778,15 +778,36 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       }
     }
     if (top == null) return;
-    final index = top.index.clamp(0, chapter.blocks.length - 1);
+    if (top.index < 0 || top.index >= _scrollItems.length) return;
+    if (top.index == 0 && _chapterIndex != 0) {
+      // 内容不足一屏时列表无法把目标章节滚到顶部；当前章节仍有内容在视口内，
+      // 保留程序设置的当前章节，避免把搜索/CFI 定位结果误判回第一章。
+      for (final position in positions) {
+        if (position.index < 0 || position.index >= _scrollItems.length) continue;
+        if (_scrollItems[position.index].chapterIndex == _chapterIndex &&
+            position.itemTrailingEdge > 0.01 &&
+            position.itemLeadingEdge < 1.0) {
+          return;
+        }
+      }
+    }
+    final item = _scrollItems[top.index];
+    final ci = item.chapterIndex.clamp(0, content.chapters.length - 1);
+    final chapter = content.chapters[ci];
+    if (chapter.blocks.isEmpty) return;
+    final index = item.blockIndex.clamp(0, chapter.blocks.length - 1);
     final offset = chapter.offsetForBlock(index);
-    if (offset != _currentCharOffset) {
+    final progress = chapter.plainText.isEmpty
+        ? 0.0
+        : (offset / chapter.plainText.length).clamp(0.0, 1.0);
+    if (ci != _chapterIndex || offset != _currentCharOffset) {
+      final chapterChanged = ci != _chapterIndex;
+      _chapterIndex = ci;
       _currentCharOffset = offset;
-      _currentChapterProgress = chapter.plainText.isEmpty
-          ? 0
-          : (offset / chapter.plainText.length).clamp(0.0, 1.0);
+      _currentChapterProgress = progress;
       _syncProgressNotifier();
       _scheduleSave();
+      if (chapterChanged && _menuVisible && mounted) setState(() {});
     }
   }
 
@@ -795,35 +816,59 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   Future<void> _ensureImageDims() async {
-    if (_loadingImageDims) return;
-    final content = _content;
-    if (content == null || content.chapters.isEmpty) return;
-    final chapter = content.chapters[_chapterIndex.clamp(0, content.chapters.length - 1)];
-    final pending = <String>{};
-    for (final block in chapter.blocks) {
-      for (final run in block.runs) {
-        if (run.isImage && run.image != null) {
-          final hasDims = run.imageWidth != null &&
-              run.imageHeight != null &&
-              run.imageWidth! > 0 &&
-              run.imageHeight! > 0;
-          if (!hasDims && !_imageSizes.containsKey(run.image)) {
-            pending.add(run.image!);
-          }
-        }
-      }
+    if (_loadingImageDims) {
+      _imageDimsRequestedAgain = true;
+      return;
     }
-    if (pending.isEmpty) return;
     _loadingImageDims = true;
     try {
-      for (final name in pending) {
-        final bytes = await _services.store
-            .readBytes('${_services.paths.bookImagesRel(widget.bookId)}/$name');
-        var dims = bytes == null ? null : await decodeImageDimensions(bytes);
-        dims ??= (width: 3, height: 4);
-        _imageSizes[name] = dims;
-      }
-      if (mounted) setState(() => _imageDimVersion++);
+      do {
+        _imageDimsRequestedAgain = false;
+        final content = _content;
+        if (content == null || content.chapters.isEmpty) return;
+        final total = content.chapters.length;
+        final chapterIndexes = <int>{};
+        final paged = mounted &&
+            context.read<SettingsService>().reader.pageTurnMode !=
+                PageTurnMode.scroll;
+        if (paged &&
+            _pagedWindowStart >= 0 &&
+            _pagedWindowEnd > _pagedWindowStart) {
+          for (var ci = math.max(0, _pagedWindowStart);
+              ci < math.min(total, _pagedWindowEnd);
+              ci++) {
+            chapterIndexes.add(ci);
+          }
+        }
+        // 当前章节总在窗口内；窗口重建间隙也补充扫描一次。
+        chapterIndexes.add(_chapterIndex.clamp(0, total - 1));
+        final pending = <String>{};
+        for (final ci in chapterIndexes) {
+          for (final block in content.chapters[ci].blocks) {
+            for (final run in block.runs) {
+              if (run.isImage && run.image != null) {
+                final hasDims = run.imageWidth != null &&
+                    run.imageHeight != null &&
+                    run.imageWidth! > 0 &&
+                    run.imageHeight! > 0;
+                if (!hasDims && !_imageSizes.containsKey(run.image)) {
+                  pending.add(run.image!);
+                }
+              }
+            }
+          }
+        }
+        if (pending.isEmpty) continue;
+        for (final name in pending) {
+          final bytes = await _services.store.readBytes(
+            '${_services.paths.bookImagesRel(widget.bookId)}/$name',
+          );
+          var dims = bytes == null ? null : await decodeImageDimensions(bytes);
+          dims ??= (width: 3, height: 4);
+          _imageSizes[name] = dims;
+        }
+        if (mounted) setState(() => _imageDimVersion++);
+      } while (_imageDimsRequestedAgain);
     } finally {
       _loadingImageDims = false;
     }
@@ -940,19 +985,48 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 选区完全落在同一段时，返回该段；跨段选择返回 null。
-  ({int blockIndex, ContentBlock block})? _singleBlockForSelection(String raw) {
+  /// 当前页面可见的章节索引（分页页可能同时含相邻两章）。
+  List<int> _selectionChapterCandidates() {
     final content = _content;
-    if (content == null || _chapterIndex >= content.chapters.length) return null;
+    if (content == null || content.chapters.isEmpty) return const [];
+    final paged = _lastPageMode != null && _lastPageMode != PageTurnMode.scroll;
+    if (paged && _pageIndex >= 0 && _pageIndex < _pages.length) {
+      final result = <int>[];
+      for (final unit in _pages[_pageIndex].units) {
+        final ci = unit.chapterIndex.clamp(0, content.chapters.length - 1);
+        if (!result.contains(ci)) result.add(ci);
+      }
+      if (result.isNotEmpty) return result;
+    }
+    if (!paged && _scrollItems.isNotEmpty) {
+      final result = <int>[];
+      for (final position in _positionsListener.itemPositions.value) {
+        if (position.index < 0 || position.index >= _scrollItems.length) continue;
+        final ci = _scrollItems[position.index].chapterIndex
+            .clamp(0, content.chapters.length - 1);
+        if (!result.contains(ci)) result.add(ci);
+      }
+      if (result.isNotEmpty) return result;
+    }
+    return [_chapterIndex.clamp(0, content.chapters.length - 1)];
+  }
+
+  /// 选区完全落在同一段时，返回该段（含所在章节）；跨段选择返回 null。
+  ({int chapterIndex, int blockIndex, ContentBlock block})?
+      _singleBlockForSelection(String raw) {
+    final content = _content;
+    if (content == null || content.chapters.isEmpty) return null;
     final text = raw.trim();
     if (text.isEmpty) return null;
-    final chapter = content.chapters[_chapterIndex];
-    for (var i = 0; i < chapter.blocks.length; i++) {
-      final b = chapter.blocks[i];
-      if (b.kind == BlockKind.image || b.kind == BlockKind.divider) continue;
-      final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
-      if (visible.contains(text) || b.text.contains(text)) {
-        return (blockIndex: i, block: b);
+    for (final chapterIndex in _selectionChapterCandidates()) {
+      final chapter = content.chapters[chapterIndex];
+      for (var i = 0; i < chapter.blocks.length; i++) {
+        final b = chapter.blocks[i];
+        if (b.kind == BlockKind.image || b.kind == BlockKind.divider) continue;
+        final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
+        if (visible.contains(text) || b.text.contains(text)) {
+          return (chapterIndex: chapterIndex, blockIndex: i, block: b);
+        }
       }
     }
     return null;
@@ -976,7 +1050,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (singleBlock != null) {
       addButton(
         '段评',
-        () => unawaited(_promptAddParagraphComment(_chapterIndex, singleBlock.blockIndex)),
+        () => unawaited(
+          _promptAddParagraphComment(
+            singleBlock.chapterIndex,
+            singleBlock.blockIndex,
+          ),
+        ),
       );
     }
     for (final action in SelectionMenuRegistry.extraActions) {
@@ -1016,29 +1095,34 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Future<void> _promptAddNote(
     String selectedText,
-    ({int blockIndex, ContentBlock block})? singleBlock,
+    ({int chapterIndex, int blockIndex, ContentBlock block})? singleBlock,
   ) async {
     final content = _content;
-    if (content == null || _chapterIndex >= content.chapters.length) return;
-    final chapter = content.chapters[_chapterIndex];
+    if (content == null || content.chapters.isEmpty) return;
     final text = selectedText.trim();
     if (text.isEmpty) return;
     final editorContent = await showNoteEditorDialog(context, text);
     if (editorContent == null || !mounted) return;
+    int? chapterIndex = singleBlock?.chapterIndex;
     var blockIndex = singleBlock?.blockIndex;
     var delta = 0;
-    if (blockIndex == null) {
+    if (chapterIndex == null || blockIndex == null) {
       // 跨段笔记：用选中文本开头定位到第一段中的位置。
       final probe = text.length > 8 ? text.substring(0, 8) : text;
-      for (var i = 0; i < chapter.blocks.length; i++) {
-        final b = chapter.blocks[i];
-        if (b.kind == BlockKind.image || b.kind == BlockKind.divider) continue;
-        final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
-        final at = visible.indexOf(probe);
-        if (at >= 0) {
-          blockIndex = i;
-          delta = at;
-          break;
+      outer:
+      for (final ci in _selectionChapterCandidates()) {
+        final candidateChapter = content.chapters[ci];
+        for (var i = 0; i < candidateChapter.blocks.length; i++) {
+          final b = candidateChapter.blocks[i];
+          if (b.kind == BlockKind.image || b.kind == BlockKind.divider) continue;
+          final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
+          final at = visible.indexOf(probe);
+          if (at >= 0) {
+            chapterIndex = ci;
+            blockIndex = i;
+            delta = at;
+            break outer;
+          }
         }
       }
     } else {
@@ -1047,11 +1131,13 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       final at = visible.indexOf(text);
       if (at >= 0) delta = at;
     }
+    chapterIndex ??= _chapterIndex.clamp(0, content.chapters.length - 1);
+    final chapter = content.chapters[chapterIndex];
     final offset = (chapter.offsetForBlock(blockIndex ?? 0) + delta)
         .clamp(0, chapter.plainText.length);
     _library.addNote(
       widget.bookId,
-      chapterIndex: _chapterIndex,
+      chapterIndex: chapterIndex,
       charOffset: offset,
       chapterTitle: chapter.title,
       selectedText: text,
@@ -1171,7 +1257,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   /// 当前段对应的段评（同时兼容旧数据按段落原文匹配）。
-  List<ParagraphComment> _paragraphCommentsForBlock(Chapter chapter, int blockIndex) {
+  List<ParagraphComment> _paragraphCommentsForBlock(
+    int chapterIndex,
+    Chapter chapter,
+    int blockIndex,
+  ) {
     final book = _library.byId(widget.bookId);
     if (book == null || book.paragraphComments.isEmpty) return const [];
     if (blockIndex < 0 || blockIndex >= chapter.blocks.length) return const [];
@@ -1180,7 +1270,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final offset = chapter.offsetForBlock(blockIndex);
     final end = offset + block.text.length;
     return book.paragraphComments.where((c) {
-      if (c.chapterIndex != _chapterIndex) return false;
+      if (c.chapterIndex != chapterIndex) return false;
       if (c.charOffset == offset) return true;
       if (block.text.isNotEmpty && c.charOffset > offset && c.charOffset < end) return true;
       return quote.isNotEmpty && c.paragraphText == quote;
@@ -1189,22 +1279,26 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   /// 段落右侧的评论气泡：气泡内写段评数量，图标只有该段有段评时才显示。
   Widget _buildCommentRail(
+    int chapterIndex,
     Chapter chapter,
     int blockIndex, {
     bool show = true,
   }) {
     if (!show) return const SizedBox.shrink();
-    final comments = _paragraphCommentsForBlock(chapter, blockIndex);
+    final comments = _paragraphCommentsForBlock(
+      chapterIndex,
+      chapter,
+      blockIndex,
+    );
     if (comments.isEmpty) return const SizedBox.shrink();
-    final id = '$_chapterIndex-$blockIndex';
+    final id = '$chapterIndex-$blockIndex';
     final target = _commentTargets.putIfAbsent(
       id,
-      () => (key: GlobalKey(), chapterIndex: _chapterIndex, blockIndex: blockIndex),
+      () => (key: GlobalKey(), chapterIndex: chapterIndex, blockIndex: blockIndex),
     );
     final count = comments.length;
     final label = count > 99 ? '99+' : '$count';
     final theme = Theme.of(context);
-    final insideColor = Color(context.read<SettingsService>().reader.backgroundColor);
     return KeyedSubtree(
       key: target.key,
       child: Semantics(
@@ -1214,47 +1308,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           width: _commentRailWidth,
           height: 30,
           child: Center(
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.center,
-              children: [
-                // 小尾巴让椭圆气泡仍像“评论气泡”。
-                Positioned(
-                  right: 3,
-                  bottom: 4,
-                  child: Transform.rotate(
-                    angle: math.pi / 4,
-                    child: Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primary,
-                        borderRadius: BorderRadius.circular(1),
-                      ),
-                    ),
-                  ),
-                ),
-                Container(
-                  key: const ValueKey('reader-comment-bubble'),
-                  height: 22,
-                  constraints: const BoxConstraints(minWidth: 22),
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  decoration: ShapeDecoration(
-                    color: theme.colorScheme.primary,
-                    shape: const StadiumBorder(),
-                  ),
-                  child: Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: count > 9 ? 8 : 9,
-                      height: 1.05,
-                      fontWeight: FontWeight.w800,
-                      color: insideColor,
-                    ),
-                  ),
-                ),
-              ],
+            child: _CommentBubble(
+              key: const ValueKey('reader-comment-bubble'),
+              label: label,
+              compact: count > 9,
+              color: theme.colorScheme.primary,
             ),
           ),
         ),
@@ -1411,14 +1469,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Widget _buildScrollContent(
     String bookTitle,
-    Chapter chapter,
     ReaderSettings settings,
     Color textColor,
     Color secondaryColor,
     double safeTop,
     double safeBottom,
   ) {
-    if (chapter.blocks.isEmpty) {
+    final content = _content;
+    final items = _scrollItems;
+    if (content == null || items.isEmpty) {
       return Center(
         child: Padding(
           padding: EdgeInsets.only(top: safeTop, bottom: safeBottom),
@@ -1426,34 +1485,34 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         ),
       );
     }
-    final index = _scrollInitialIndex.clamp(0, chapter.blocks.length - 1);
+    final index = _scrollInitialIndex.clamp(0, items.length - 1);
+    _schedulePendingScrollJump();
     return Padding(
       padding: EdgeInsets.only(top: safeTop + 8, bottom: safeBottom),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: AppConfig.maxContentWidth),
           child: _ReaderScrollScope(
-            chapterIndex: _chapterIndex,
             resetCounter: _scrollResetCounter,
             child: _buildSelectionArea(
               NotificationListener<ScrollNotification>(
                 onNotification: _handleScrollNotification,
                 child: ScrollablePositionedList.builder(
-                  key: ValueKey('scroll-${_chapterIndex}-$_scrollResetCounter'),
+                  key: ValueKey('scroll-${items.length}-$_scrollResetCounter'),
                   itemScrollController: _scrollController,
                   itemPositionsListener: _positionsListener,
                   initialScrollIndex: index,
                   initialAlignment: _scrollInitialAlignment,
                   padding: EdgeInsets.fromLTRB(settings.margin, 8, settings.margin, 32),
-                  itemCount: chapter.blocks.length + 1,
+                  itemCount: items.length,
                   itemBuilder: (context, i) {
-                    if (i >= chapter.blocks.length) {
-                      return _buildScrollFooter(settings, secondaryColor);
-                    }
+                    final item = items[i];
+                    final ci = item.chapterIndex.clamp(0, content.chapters.length - 1);
                     return _buildScrollBlock(
                       bookTitle,
-                      chapter,
-                      i,
+                      content.chapters[ci],
+                      ci,
+                      item.blockIndex,
                       settings,
                       textColor,
                       secondaryColor,
@@ -1468,49 +1527,10 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 章节末尾：提示可继续下滑（或点击）直接进入下一章；滚轮/滑动到末尾后继续下滑会自动翻章。
-  Widget _buildScrollFooter(ReaderSettings settings, Color secondaryColor) {
-    final content = _content;
-    final hasNext = content != null && _chapterIndex < content.chapters.length - 1;
-    if (!hasNext) {
-      return Padding(
-        padding: EdgeInsets.fromLTRB(settings.margin, 16, settings.margin, 72),
-        child: Center(
-          child: Text(
-            '—— 全书完 ——',
-            style: TextStyle(
-              color: secondaryColor,
-              fontSize: settings.fontSize * 0.85,
-              height: 1.6,
-            ),
-          ),
-        ),
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.fromLTRB(settings.margin, 8, settings.margin, 88),
-      child: Center(
-        child: TextButton.icon(
-          onPressed: () {
-            _hideMenu();
-            _goToChapter(_chapterIndex + 1, offset: 0);
-          },
-          icon: Icon(Icons.keyboard_arrow_down, size: 18, color: secondaryColor),
-          label: Text(
-            '继续下滑进入下一章',
-            style: TextStyle(color: secondaryColor, fontSize: 13),
-          ),
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildScrollBlock(
     String bookTitle,
     Chapter chapter,
+    int chapterIndex,
     int index,
     ReaderSettings settings,
     Color textColor,
@@ -1579,7 +1599,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               block,
               settings,
               _buildSelectableText(
-                _chapterIndex,
+                chapterIndex,
                 index,
                 0,
                 block.text.length,
@@ -1596,7 +1616,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             width: _commentRailWidth,
             child: Align(
               alignment: Alignment.topRight,
-              child: _buildCommentRail(chapter, index),
+              child: _buildCommentRail(chapterIndex, chapter, index),
             ),
           ),
         ],
@@ -1618,7 +1638,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Widget _buildPagedContent(
     String bookTitle,
-    Chapter chapter,
     ReaderSettings settings,
     Color textColor,
     Color secondaryColor,
@@ -1626,17 +1645,44 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     double safeBottom,
     BoxConstraints constraints,
   ) {
+    final content = _content!;
     final margin = settings.margin;
     final maxW = math.min(constraints.maxWidth, AppConfig.maxContentWidth);
     final pageWidth = math.max(120.0, maxW - margin * 2);
     final pageHeight = math.max(160.0, constraints.maxHeight - safeTop - safeBottom - 12);
-    final key = '$_chapterIndex|${settings.fontSize}|${settings.chineseFontId}|${settings.englishFontId}|'
+    final totalChapters = content.chapters.length;
+    final anchorChapter = _chapterIndex.clamp(0, totalChapters - 1);
+    var anchoredWindow = false;
+    if (_pagedWindowStart < 0 ||
+        _pagedWindowEnd <= _pagedWindowStart ||
+        _pagedWindowEnd > totalChapters ||
+        anchorChapter < _pagedWindowStart ||
+        anchorChapter >= _pagedWindowEnd) {
+      _pagedWindowStart = math.max(0, anchorChapter - 1);
+      _pagedWindowEnd = math.min(
+        totalChapters,
+        math.max(anchorChapter + 1, anchorChapter + 4),
+      );
+      anchoredWindow = true;
+    }
+    if (anchoredWindow) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_ensureImageDims());
+      });
+    }
+    final key = '$_pagedWindowStart|$_pagedWindowEnd|'
+        '${settings.fontSize}|${settings.chineseFontId}|${settings.englishFontId}|'
         '${settings.lineHeight}|${settings.paragraphSpacing}|${settings.margin}|'
         '${pageWidth.toStringAsFixed(1)}|${pageHeight.toStringAsFixed(1)}|$_imageDimVersion|'
         '${(pageWidth - _commentRailWidth).toStringAsFixed(1)}';
     if (key != _paginationKey || _pageController == null) {
-      _pages = ReaderPaginator.paginate(
-        chapter: chapter,
+      final windowChapters = content.chapters.sublist(
+        _pagedWindowStart,
+        _pagedWindowEnd,
+      );
+      _pages = ReaderPaginator.paginateChapters(
+        chapters: windowChapters,
+        startChapterIndex: _pagedWindowStart,
         settings: settings,
         // 右侧固定留出段评气泡栏，分页测量与渲染使用同一宽度。
         contentWidth: math.max(80.0, pageWidth - _commentRailWidth),
@@ -1644,19 +1690,33 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         imageSizes: _imageSizes,
       );
       _paginationKey = key;
-      final offset = _currentCharOffset.clamp(0, chapter.plainText.length);
-      final target = ReaderPaginator.pageIndexForOffset(_pages, offset);
+      final currentChapter = content.chapters[anchorChapter];
+      final offset = _currentCharOffset.clamp(0, currentChapter.plainText.length);
+      final target = ReaderPaginator.pageIndexForPosition(
+        _pages,
+        anchorChapter,
+        offset,
+      );
       _resetPageController(target);
       _pageIndex = target;
       if (_pages.isNotEmpty) {
-        final pageStart = _pages[target].startCharOffset.clamp(0, chapter.plainText.length);
+        final page = _pages[target];
+        final pageChapterIndex =
+            page.startChapterIndex.clamp(0, totalChapters - 1);
+        final pageChapter = content.chapters[pageChapterIndex];
+        final pageStart = page.startCharOffset.clamp(0, pageChapter.plainText.length);
+        _chapterIndex = pageChapterIndex;
         _currentCharOffset = pageStart;
-        _currentChapterProgress = chapter.plainText.isEmpty
+        _currentChapterProgress = pageChapter.plainText.isEmpty
             ? 0
-            : (pageStart / chapter.plainText.length).clamp(0.0, 1.0);
+            : (pageStart / pageChapter.plainText.length).clamp(0.0, 1.0);
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncProgressNotifier();
+        if (mounted) {
+          _syncProgressNotifier();
+          // 页码/进度变化后菜单里的章节名也保持一致。
+          if (_menuVisible) setState(() {});
+        }
       });
     }
     return Padding(
@@ -1674,7 +1734,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             itemBuilder: (context, index) {
               if (index < 0 || index >= _pages.length) return const SizedBox.shrink();
               return _buildPageView(
-                chapter,
                 _pages[index],
                 settings,
                 textColor,
@@ -1690,7 +1749,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 
   Widget _buildPageView(
-    Chapter chapter,
     PagedPage page,
     ReaderSettings settings,
     Color textColor,
@@ -1719,7 +1777,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final unit in page.units)
-                  _buildPageUnit(chapter, unit, settings, textColor, secondaryColor),
+                  _buildPageUnitForUnit(unit, settings, textColor, secondaryColor),
               ],
             ),
           ),
@@ -1728,7 +1786,29 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildPageUnitForUnit(
+    PageUnit unit,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+  ) {
+    final content = _content;
+    if (content == null || content.chapters.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final ci = unit.chapterIndex.clamp(0, content.chapters.length - 1);
+    return _buildPageUnit(
+      ci,
+      content.chapters[ci],
+      unit,
+      settings,
+      textColor,
+      secondaryColor,
+    );
+  }
+
   Widget _buildPageUnit(
+    int chapterIndex,
     Chapter chapter,
     PageUnit unit,
     ReaderSettings settings,
@@ -1792,7 +1872,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               block,
               settings,
               _buildSelectableText(
-                _chapterIndex,
+                chapterIndex,
                 unit.blockIndex,
                 unit.startChar,
                 unit.endChar,
@@ -1809,7 +1889,12 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             width: _commentRailWidth,
             child: Align(
               alignment: Alignment.topRight,
-              child: _buildCommentRail(chapter, unit.blockIndex, show: unit.isBlockStart),
+              child: _buildCommentRail(
+                chapterIndex,
+                chapter,
+                unit.blockIndex,
+                show: unit.isBlockStart,
+              ),
             ),
           ),
         ],
@@ -2061,14 +2146,16 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                 _paginationKey = '';
                 _scrollResetCounter++;
                 if (chapter.blocks.isEmpty) {
-                  _scrollInitialIndex = 0;
+                  _scrollInitialIndex = _scrollGlobalIndexFor(_chapterIndex, 0);
                 } else {
                   final blockIndex = chapter.blockIndexForOffset(_currentCharOffset);
-                  _scrollInitialIndex = blockIndex.clamp(0, chapter.blocks.length - 1);
+                  _scrollInitialIndex = _scrollGlobalIndexFor(
+                    _chapterIndex,
+                    blockIndex.clamp(0, chapter.blocks.length - 1),
+                  );
                 }
                 _scrollInitialAlignment = 0.0;
-                _scrollAtBottom = false;
-                _scrollAtTop = false;
+                _pendingScrollTarget = _scrollInitialIndex;
                 _selectionText = '';
                 _commentTargets.clear();
               }
@@ -2076,7 +2163,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               final contentWidget = mode == PageTurnMode.scroll
                   ? _buildScrollContent(
                       bookTitle,
-                      chapter,
                       settings,
                       textColor,
                       secondaryColor,
@@ -2085,7 +2171,6 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                     )
                   : _buildPagedContent(
                       bookTitle,
-                      chapter,
                       settings,
                       textColor,
                       secondaryColor,
@@ -2116,6 +2201,70 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   }
 }
 
+/// 段评图标：使用需求指定的描边式对话气泡 SVG（左下角小尖角），数字居中。
+const String _commentBubbleSvg = '''
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="24" height="24"
+     viewBox="0 0 24 24"
+     fill="none"
+     stroke="currentColor"
+     stroke-width="1.7"
+     stroke-linecap="round"
+     stroke-linejoin="round">
+  <path d="M20 11.5a8 8 0 0 1-8 8H5l-1.5 1.5v-5.2A8 8 0 1 1 20 11.5Z"/>
+</svg>
+''';
+
+class _CommentBubble extends StatelessWidget {
+  final String label;
+  final bool compact;
+  final Color color;
+
+  const _CommentBubble({
+    super.key,
+    required this.label,
+    required this.compact,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 28,
+      height: 28,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned.fill(
+            child: SvgPicture.string(
+              _commentBubbleSvg,
+              width: 28,
+              height: 28,
+              colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+              excludeFromSemantics: true,
+            ),
+          ),
+          Transform.translate(
+            // 气泡圆形主体中心在 SVG 坐标 (12, 11.5)，整体图标中心为 (12, 12)。
+            offset: const Offset(0, -0.6),
+            child: Text(
+              label,
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: compact ? 6.8 : 9.5,
+                height: 1.0,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 一个含链接的文本块引用：用于点击命中去点。
 class _LinkTextRef {
   final GlobalKey key;
@@ -2137,17 +2286,15 @@ class _LinkTextRef {
   });
 }
 
-/// 为每次章节跳转（chapterIndex + resetCounter）提供独立的 PageStorage 作用域。
+/// 为每次跳转（resetCounter）提供独立的 PageStorage 作用域。
 ///
 /// scrollable_positioned_list 会通过 PageStorage 恢复上一次的滚动位置；如果不隔离，
-/// 切换章节时新列表会读到上一章遗留的位移，导致章节顶部被裁掉或位置错误。
+/// 跳转章节时新列表会读到上一次遗留的位移，导致目标位置被裁掉或滚动错位。
 class _ReaderScrollScope extends StatefulWidget {
-  final int chapterIndex;
   final int resetCounter;
   final Widget child;
 
   const _ReaderScrollScope({
-    required this.chapterIndex,
     required this.resetCounter,
     required this.child,
   });
@@ -2163,7 +2310,7 @@ class _ReaderScrollScopeState extends State<_ReaderScrollScope> {
   Widget build(BuildContext context) {
     return PageStorage(
       key: PageStorageKey<String>(
-        'reader-scroll-${widget.chapterIndex}-${widget.resetCounter}',
+        'reader-scroll-${widget.resetCounter}',
       ),
       bucket: _bucket,
       child: widget.child,

@@ -10,6 +10,7 @@ class AppConfig {
   static const String authorNames = '风神翼龙 / FSYL001 / 纯白蒲公英';
   static const String website = 'fread.fsyl001.sbs';
   static const String authorBlog = 'link.fsyl001.sbs';
+  static const String github = 'https://github.com/FSYL001/FReadBook';
   static const String tagline = '本地 TXT / EPUB 小说阅读器';
 
   /// 应用英文标识（用于目录名、导出文件名等）
@@ -19,7 +20,7 @@ class AppConfig {
   static const String androidPackage = 'com.example.fread';
 
   /// 应用版本号
-  static const String version = '1.0.0';
+  static const String version = '1.0.0.0';
 
   /// 支持导入的扩展名
   static const List<String> supportedExtensions = ['txt', 'epub'];

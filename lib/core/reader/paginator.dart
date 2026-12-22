@@ -10,6 +10,9 @@ import 'reader_typography.dart';
 class PageUnit {
   final int blockIndex;
 
+  /// 所属章节在整本书中的索引（支持跨章连续分页）。
+  final int chapterIndex;
+
   /// 在所属文字块纯文本内的起止字符偏移。
   final int startChar;
   final int endChar;
@@ -25,6 +28,7 @@ class PageUnit {
 
   const PageUnit({
     required this.blockIndex,
+    this.chapterIndex = 0,
     required this.startChar,
     required this.endChar,
     required this.isBlockStart,
@@ -42,10 +46,15 @@ class PageUnit {
 class PagedPage {
   final List<PageUnit> units;
 
-  /// 本页起始位置对应的章节纯文本偏移（用于进度保存与跳转定位）。
+  /// 本页起始位置对应的章节索引与章节内纯文本偏移。
+  final int startChapterIndex;
   final int startCharOffset;
 
-  const PagedPage({required this.units, required this.startCharOffset});
+  const PagedPage({
+    required this.units,
+    required this.startCharOffset,
+    this.startChapterIndex = 0,
+  });
 }
 
 /// 分页算法：按句子/短句把段落切成小单元，用 TextPainter 测量高度后装入页面。
@@ -68,21 +77,56 @@ class ReaderPaginator {
     required double pageHeight,
     required Map<String, ({int width, int height})> imageSizes,
   }) {
+    return paginateChapters(
+      chapters: [chapter],
+      settings: settings,
+      contentWidth: contentWidth,
+      pageHeight: pageHeight,
+      imageSizes: imageSizes,
+    );
+  }
+
+  /// 跨章节连续分页：上一章末尾的剩余空间会继续排入下一章内容，
+  /// 因此同一页可以同时包含相邻两章。
+  static List<PagedPage> paginateChapters({
+    required List<Chapter> chapters,
+    int startChapterIndex = 0,
+    required ReaderSettings settings,
+    required double contentWidth,
+    required double pageHeight,
+    required Map<String, ({int width, int height})> imageSizes,
+  }) {
     if (contentWidth <= 0 || pageHeight <= 0) {
-      return [PagedPage(units: const [], startCharOffset: 0)];
+      return [
+        PagedPage(
+          units: const [],
+          startCharOffset: 0,
+          startChapterIndex: startChapterIndex,
+        ),
+      ];
     }
     final pages = <PagedPage>[];
     final currentUnits = <PageUnit>[];
     var cursorY = 0.0;
 
     int pageStartOffset = 0;
+    int pageStartChapter = startChapterIndex;
     bool hasPageStart = false;
+
+    void setPageStart(PageUnit unit) {
+      final local = (unit.chapterIndex - startChapterIndex)
+          .clamp(0, chapters.length - 1);
+      pageStartChapter = unit.chapterIndex;
+      pageStartOffset = _unitStartOffset(chapters[local], unit);
+      hasPageStart = true;
+    }
 
     void flushPage() {
       if (currentUnits.isEmpty) return;
       pages.add(PagedPage(
         units: List<PageUnit>.unmodifiable(currentUnits),
         startCharOffset: pageStartOffset,
+        startChapterIndex: pageStartChapter,
       ));
       currentUnits.clear();
       cursorY = 0;
@@ -91,19 +135,20 @@ class ReaderPaginator {
 
     void addUnit(PageUnit unit, double height) {
       if (!hasPageStart) {
-        pageStartOffset = _unitStartOffset(chapter, unit);
-        hasPageStart = true;
+        setPageStart(unit);
       }
       if (currentUnits.isNotEmpty && cursorY + height > pageHeight + 0.01) {
         flushPage();
-        pageStartOffset = _unitStartOffset(chapter, unit);
-        hasPageStart = true;
+        setPageStart(unit);
       }
       currentUnits.add(unit);
       cursorY += height + unit.spacingAfter;
     }
 
-    for (var bi = 0; bi < chapter.blocks.length; bi++) {
+    for (var localChapter = 0; localChapter < chapters.length; localChapter++) {
+      final chapter = chapters[localChapter];
+      final chapterIndex = startChapterIndex + localChapter;
+      for (var bi = 0; bi < chapter.blocks.length; bi++) {
       final block = chapter.blocks[bi];
       if (block.kind == BlockKind.image) {
         String? imageName;
@@ -133,6 +178,7 @@ class ReaderPaginator {
         }
         final unit = PageUnit(
           blockIndex: bi,
+          chapterIndex: chapterIndex,
           startChar: 0,
           endChar: 0,
           isBlockStart: true,
@@ -149,6 +195,7 @@ class ReaderPaginator {
       if (block.kind == BlockKind.divider) {
         final unit = PageUnit(
           blockIndex: bi,
+          chapterIndex: chapterIndex,
           startChar: 0,
           endChar: 0,
           isBlockStart: true,
@@ -190,9 +237,12 @@ class ReaderPaginator {
         )..layout(maxWidth: availW);
         var height = tp.height + cssVertical;
         tp.dispose();
-        if (!height.isFinite || height <= 0) height = settings.fontSize * settings.lineHeight;
+        if (!height.isFinite || height <= 0) {
+          height = settings.fontSize * settings.lineHeight;
+        }
         final unit = PageUnit(
           blockIndex: bi,
+          chapterIndex: chapterIndex,
           startChar: chunk.start,
           endChar: chunk.end,
           isBlockStart: isBlockStart,
@@ -201,11 +251,16 @@ class ReaderPaginator {
         );
         addUnit(unit, height);
       }
+      }
     }
 
     flushPage();
     if (pages.isEmpty) {
-      pages.add(const PagedPage(units: [], startCharOffset: 0));
+      pages.add(PagedPage(
+        units: const [],
+        startCharOffset: 0,
+        startChapterIndex: startChapterIndex,
+      ));
     }
     return pages;
   }
@@ -223,9 +278,22 @@ class ReaderPaginator {
 
   /// 找到包含指定章节内字符偏移的页码。
   static int pageIndexForOffset(List<PagedPage> pages, int charOffset) {
+    return pageIndexForPosition(pages, 0, charOffset);
+  }
+
+  /// 找到包含指定（章节索引 + 章内字符偏移）的页码。
+  static int pageIndexForPosition(
+    List<PagedPage> pages,
+    int chapterIndex,
+    int charOffset,
+  ) {
     if (pages.isEmpty) return 0;
     for (var i = 0; i < pages.length; i++) {
-      if (pages[i].startCharOffset > charOffset) {
+      final page = pages[i];
+      final afterChapter = page.startChapterIndex > chapterIndex;
+      final sameChapterAfter =
+          page.startChapterIndex == chapterIndex && page.startCharOffset > charOffset;
+      if (afterChapter || sameChapterAfter) {
         return i > 0 ? i - 1 : 0;
       }
     }

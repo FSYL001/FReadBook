@@ -534,9 +534,8 @@ Future<void> showFontPickerSheet(BuildContext context) {
 /// 排版设置：行距（预设 + 滑杆）、段距滑杆、页边距（5 档 + 自定义）。
 class TypographyControls extends StatefulWidget {
   final SettingsService service;
-  final VoidCallback? onAiSplitTap;
 
-  const TypographyControls({super.key, required this.service, this.onAiSplitTap});
+  const TypographyControls({super.key, required this.service});
 
   @override
   State<TypographyControls> createState() => _TypographyControlsState();
@@ -683,40 +682,62 @@ class _TypographyControlsState extends State<TypographyControls> {
             },
           ),
         ],
-        const SizedBox(height: 12),
-        const Divider(height: 1),
-        _FeatureRow(
-          icon: Icons.auto_awesome_outlined,
-          label: 'AI拆分',
-          enabled: true,
-          onTap: widget.onAiSplitTap,
-        ),
-        const Divider(height: 1),
-        const _FeatureRow(
-          icon: Icons.people_outline,
-          label: '角色管理',
-          enabled: false,
-        ),
-        const Divider(height: 1),
-        const _FeatureRow(
-          icon: Icons.record_voice_over_outlined,
-          label: '朗读引擎',
-          enabled: false,
-        ),
-        const Divider(height: 1),
       ],
     );
   }
 }
 
-/// 排版设置下方的功能入口：未启用的入口显示为灰色且不可点击。
-class _FeatureRow extends StatelessWidget {
+/// 主设置面板中「排版设置」下方的三个横向功能入口：
+/// AI拆分（可进入）、角色管理（灰色禁用）、朗读引擎（灰色禁用）。
+class ReaderFeatureBar extends StatelessWidget {
+  final VoidCallback? onAiSplitTap;
+
+  const ReaderFeatureBar({super.key, this.onAiSplitTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: _FeatureChip(
+            key: const ValueKey('reader-feature-ai-split'),
+            icon: Icons.auto_awesome_outlined,
+            label: 'AI拆分',
+            enabled: true,
+            onTap: onAiSplitTap,
+          ),
+        ),
+        const SizedBox(width: 8),
+        const Expanded(
+          child: _FeatureChip(
+            key: ValueKey('reader-feature-roles'),
+            icon: Icons.people_outline,
+            label: '角色管理',
+            enabled: false,
+          ),
+        ),
+        const SizedBox(width: 8),
+        const Expanded(
+          child: _FeatureChip(
+            key: ValueKey('reader-feature-voice'),
+            icon: Icons.record_voice_over_outlined,
+            label: '朗读引擎',
+            enabled: false,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _FeatureChip extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool enabled;
   final VoidCallback? onTap;
 
-  const _FeatureRow({
+  const _FeatureChip({
+    super.key,
     required this.icon,
     required this.label,
     required this.enabled,
@@ -727,36 +748,50 @@ class _FeatureRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final color = enabled
+    final foreground = enabled
         ? scheme.onSurface
         : scheme.onSurface.withValues(alpha: 0.38);
-    final row = Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
+    final iconColor = enabled
+        ? scheme.primary
+        : scheme.onSurface.withValues(alpha: 0.32);
+    final chip = Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: enabled
+            ? scheme.primary.withValues(alpha: 0.08)
+            : scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: enabled
+              ? scheme.primary.withValues(alpha: 0.32)
+              : scheme.outlineVariant.withValues(alpha: 0.55),
+        ),
+      ),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(icon, size: 19, color: enabled ? scheme.onSurfaceVariant : color),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w500,
+          Icon(icon, size: 16, color: iconColor),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: foreground,
+                fontWeight: FontWeight.w600,
+                fontSize: 12.5,
+              ),
             ),
-          ),
-          const Spacer(),
-          Icon(
-            enabled ? Icons.chevron_right : Icons.lock_outline,
-            size: enabled ? 20 : 16,
-            color: enabled ? scheme.onSurfaceVariant : color,
           ),
         ],
       ),
     );
-    if (!enabled || onTap == null) return row;
     return InkWell(
       borderRadius: BorderRadius.circular(10),
-      onTap: onTap,
-      child: row,
+      onTap: enabled ? onTap : null,
+      child: chip,
     );
   }
 }

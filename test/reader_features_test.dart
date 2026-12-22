@@ -260,6 +260,11 @@ void main() {
     final icon = find.byKey(const ValueKey('reader-comment-bubble'));
     expect(icon, findsOneWidget);
     expect(find.text('1'), findsOneWidget);
+    // 数字必须在气泡图标内居中。
+    final bubbleRect = tester.getRect(icon);
+    final labelRect = tester.getRect(find.text('1'));
+    expect(labelRect.center.dx, closeTo(bubbleRect.center.dx, 1.0));
+    expect(labelRect.center.dy, closeTo(bubbleRect.center.dy - 0.6, 1.0));
     await tester.tapAt(tester.getCenter(icon));
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pump(const Duration(milliseconds: 350));

@@ -27,7 +27,8 @@ android {
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
         versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        // 软件对外版本固定为四段 1.0.0.0（pubspec 的 SemVer 只允许三段，故在此显式指定）。
+        versionName = "1.0.0.0"
     }
 
     buildTypes {

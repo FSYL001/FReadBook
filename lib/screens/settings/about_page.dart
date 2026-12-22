@@ -102,6 +102,12 @@ class AboutPage extends StatelessWidget {
                 subtitle: AppConfig.authorBlog,
                 onTap: () => _openLink(context, AppConfig.authorBlog),
               ),
+              SettingsTile(
+                leadingIcon: Icons.code,
+                title: 'GitHub 仓库',
+                subtitle: AppConfig.github,
+                onTap: () => _openLink(context, AppConfig.github),
+              ),
             ],
           ),
           SettingsGroup(
@@ -157,20 +163,24 @@ class AboutPage extends StatelessWidget {
   }
 
   Future<void> _openLink(BuildContext context, String address) async {
-    final uri = Uri.parse('https://$address');
+    final fullAddress =
+        address.startsWith('http://') || address.startsWith('https://')
+            ? address
+            : 'https://$address';
+    final uri = Uri.parse(fullAddress);
     try {
       final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!context.mounted) return;
       if (!ok) {
-        await Clipboard.setData(ClipboardData(text: address));
+        await Clipboard.setData(ClipboardData(text: fullAddress));
         if (context.mounted) {
-          showAppSnack(context, '无法打开浏览器，已复制地址：$address');
+          showAppSnack(context, '无法打开浏览器，已复制地址：$fullAddress');
         }
       }
     } catch (_) {
-      await Clipboard.setData(ClipboardData(text: address));
+      await Clipboard.setData(ClipboardData(text: fullAddress));
       if (context.mounted) {
-        showAppSnack(context, '无法打开浏览器，已复制地址：$address');
+        showAppSnack(context, '无法打开浏览器，已复制地址：$fullAddress');
       }
     }
   }

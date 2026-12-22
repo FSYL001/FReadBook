@@ -1,4 +1,4 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:fread/core/reader/paginator.dart';
 import 'package:fread/models/chapter.dart';
 import 'package:fread/models/reading_settings.dart';
@@ -133,5 +133,114 @@ void main() {
     expect(pages, hasLength(1));
     expect(pages.first.units, isEmpty);
     expect(pages.first.startCharOffset, 0);
+  });
+
+  test('跨章节连续分页：同一页可以同时包含上一章结尾与下一章开头', () {
+    final ch1 = Chapter(
+      title: '第一章',
+      blocks: [
+        ContentBlock.text(
+          List.generate(14, (i) => '第一章第${i + 1}句测试内容。').join(),
+          firstLineIndent: true,
+        ),
+      ],
+    );
+    final ch2 = Chapter(
+      title: '第二章',
+      blocks: [
+        ContentBlock.text('第二章开头第一句。', firstLineIndent: true),
+        ContentBlock.text('第二章开头第二句。', firstLineIndent: true),
+        ContentBlock.text('第二章最后一句。', firstLineIndent: true),
+      ],
+    );
+    final ch3 = Chapter(
+      title: '第三章',
+      blocks: [
+        ContentBlock.text('第三章结尾句。', firstLineIndent: true),
+      ],
+    );
+    const settings = ReaderSettings(
+      fontSize: 18,
+      lineHeight: 1.8,
+      paragraphSpacing: 0.8,
+      margin: 20,
+    );
+    final pages = ReaderPaginator.paginateChapters(
+      chapters: [ch1, ch2, ch3],
+      startChapterIndex: 2,
+      settings: settings,
+      contentWidth: 300,
+      pageHeight: 180,
+      imageSizes: const {},
+    );
+    expect(pages.length, greaterThan(1));
+    // 页内 unit 的章节顺序必须单调不回头，且页面起始章节/偏移与首个 unit 对齐。
+    for (final page in pages) {
+      expect(page.units, isNotEmpty);
+      var lastChapter = -1;
+      for (final unit in page.units) {
+        expect(unit.chapterIndex, greaterThanOrEqualTo(lastChapter));
+        lastChapter = unit.chapterIndex;
+      }
+      expect(page.startChapterIndex, page.units.first.chapterIndex);
+    }
+    expect(pages.first.startChapterIndex, 2);
+
+    final mixed = pages
+        .where((p) =>
+            p.units.any((u) => u.chapterIndex == 2) &&
+            p.units.any((u) => u.chapterIndex == 3))
+        .toList();
+    expect(mixed, isNotEmpty, reason: '第一章剩余高度应继续排入第二章开头');
+    expect(mixed.first.startChapterIndex, 2);
+    // 第一章末尾和第二章开头确实处于同一页；
+    expect(
+      mixed.first.units.where((u) => u.chapterIndex == 2).length,
+      greaterThan(0),
+    );
+    expect(
+      mixed.first.units.where((u) => u.chapterIndex == 3).length,
+      greaterThan(0),
+    );
+
+    final rebuilt = <int, Map<int, StringBuffer>>{};
+    for (final page in pages) {
+      for (final unit in page.units) {
+        final chapter = [ch1, ch2, ch3][unit.chapterIndex - 2];
+        final block = chapter.blocks[unit.blockIndex];
+        rebuilt
+            .putIfAbsent(unit.chapterIndex, () => {})
+            .putIfAbsent(unit.blockIndex, () => StringBuffer())
+            .write(block.text.substring(unit.startChar, unit.endChar));
+      }
+    }
+    for (final entry in {
+      2: (ch1, 1),
+      3: (ch2, 3),
+      4: (ch3, 1),
+    }.entries) {
+      final (chapter, blockCount) = entry.value;
+      for (var bi = 0; bi < blockCount; bi++) {
+        expect(
+          rebuilt[entry.key]?[bi]?.toString(),
+          chapter.blocks[bi].text,
+          reason: '第 ${entry.key - 1} 章第 $bi 段文字应完整保留',
+        );
+      }
+    }
+
+    // 定位：页面起始位置可在跨章流中正确定位。
+    for (var i = 0; i < pages.length; i++) {
+      final page = pages[i];
+      final found = ReaderPaginator.pageIndexForPosition(
+        pages,
+        page.startChapterIndex,
+        page.startCharOffset,
+      );
+      expect(found, inInclusiveRange(0, i));
+    }
+    // 第一章开头（偏移 0）所在的页应能定位到混合页或其开头页。
+    final ch2StartPage = ReaderPaginator.pageIndexForPosition(pages, 3, 0);
+    expect(ch2StartPage, inInclusiveRange(0, pages.length - 1));
   });
 }

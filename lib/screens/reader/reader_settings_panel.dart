@@ -73,6 +73,11 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
                 ),
               ),
             ),
+            const SizedBox(height: 2),
+            ReaderFeatureBar(
+              onAiSplitTap: () =>
+                  setState(() => _view = _ReaderPanelView.aiSplit),
+            ),
           ],
         );
       case _ReaderPanelView.fonts:
@@ -107,10 +112,7 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
               onBack: () => setState(() => _view = _ReaderPanelView.main),
             ),
             const SizedBox(height: 4),
-            TypographyControls(
-              service: service,
-              onAiSplitTap: () => setState(() => _view = _ReaderPanelView.aiSplit),
-            ),
+            TypographyControls(service: service),
           ],
         );
       case _ReaderPanelView.aiSplit:
@@ -120,7 +122,7 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
           children: [
             _PanelHeader(
               title: 'AI拆分',
-              onBack: () => setState(() => _view = _ReaderPanelView.typography),
+              onBack: () => setState(() => _view = _ReaderPanelView.main),
             ),
             const SizedBox(height: 4),
             const _AiSplitSettingsBody(),
