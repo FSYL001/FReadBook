@@ -43,7 +43,8 @@ class BackupService {
   final LibraryService library;
   final SettingsService settings;
 
-  static const String _formatTag = 'freadbook-backup';
+  static const String _formatTag = 'fread-backup';
+  static const String _legacyFormatTag = 'freadbook-backup';
 
   // ---------------------------------------------------------------------------
   // 导出
@@ -165,7 +166,8 @@ class BackupService {
       if (e.message.contains('备份')) rethrow;
       throw const FormatException('备份文件不是有效的 JSON 格式，无法读取。');
     }
-    if (data['format'] != _formatTag) {
+    final formatTag = data['format'];
+    if (formatTag != _formatTag && formatTag != _legacyFormatTag) {
       throw const FormatException('不是本应用导出的备份文件，无法导入。');
     }
     final version = (data['formatVersion'] as num?)?.toInt();

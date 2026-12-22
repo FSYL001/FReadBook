@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:novelreader/core/parsers/epub_parser.dart';
-import 'package:novelreader/models/chapter.dart';
+import 'package:fread/core/parsers/epub_parser.dart';
+import 'package:fread/models/chapter.dart';
 
 import 'helpers/test_epub.dart';
 
@@ -172,5 +172,20 @@ void main() {
     expect(bytes, isNotNull);
     // PNG 文件头
     expect(bytes!.sublist(0, 8), [137, 80, 78, 71, 13, 10, 26, 10]);
+  });
+
+  test('SVG 封面与 SVG 插图按 SVG 资源保存', () {
+    final result = EpubParser.parse(
+      buildEpubFixture(useSvgAssets: true),
+      fallbackTitle: 'SVG 书',
+    );
+    expect(result.coverExtension, 'svg');
+    expect(utf8.decode(result.coverBytes!), contains('<svg'));
+    final imageRun = result.content.chapters
+        .expand((c) => c.blocks)
+        .expand((b) => b.runs)
+        .firstWhere((r) => r.isImage);
+    expect(imageRun.image, endsWith('.svg'));
+    expect(utf8.decode(result.images[imageRun.image]!), contains('<svg'));
   });
 }

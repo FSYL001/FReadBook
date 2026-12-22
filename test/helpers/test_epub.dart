@@ -17,6 +17,9 @@ Uint8List buildEpubFixture({
   String title = '测试之书',
   String author = '测试作者',
   String description = '一段简介',
+  String extraCss = '',
+  String ch1Extra = '',
+  bool useSvgAssets = false,
 }) {
   final archive = Archive();
   void addText(String name, String content) {
@@ -35,27 +38,38 @@ Uint8List buildEpubFixture({
     'OEBPS/styles/style.css',
     'body { font-family: serif; } .secret-css { display: none; }',
   );
-  archive.add(ArchiveFile.bytes('OEBPS/images/cover.png', tinyPng));
-  archive.add(ArchiveFile.bytes('OEBPS/images/pic.png', tinyPng));
+  final svgIllustration =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="180" viewBox="0 0 120 180">'
+      '<rect width="120" height="180" fill="#dbeafe"/>'
+      '<text x="10" y="30">Fread</text></svg>';
+  if (useSvgAssets) {
+    addText('OEBPS/images/cover.svg', svgIllustration);
+    addText('OEBPS/images/ill.svg', svgIllustration);
+  } else {
+    archive.add(ArchiveFile.bytes('OEBPS/images/cover.png', tinyPng));
+    archive.add(ArchiveFile.bytes('OEBPS/images/pic.png', tinyPng));
+  }
 
   String chHtml(String body) =>
       '<?xml version="1.0" encoding="utf-8"?>'
       '<html xmlns="http://www.w3.org/1999/xhtml">'
       '<head><title>t</title><link rel="stylesheet" type="text/css" href="../styles/style.css"/>'
-      '<style>p { color: red; }</style></head><body>$body</body></html>';
+      '<style>p { color: red; }$extraCss</style></head><body>$body</body></html>';
 
   final ch1Base = useHeadings
       ? '<h1>第一章 初见</h1><p>第一段有<strong>粗体</strong>和<em>斜体</em>文字。</p>'
           '<p>第二段 &amp; 特殊&lt;符号&gt;。</p>'
       : '<p>普通段落一。</p><p>普通段落二。</p>';
-  final ch1Body = withLinks
+  final ch1Body = (withLinks
       ? '$ch1Base<p><a href="ch2.xhtml#sec2">跳到第二章锚点</a></p>'
           '<p><a href="ch3.xhtml">跳到第三章</a></p>'
-      : ch1Base;
+      : ch1Base) +
+      ch1Extra;
+  final picSrc = useSvgAssets ? '../images/ill.svg' : '../images/pic.png';
   final ch2Body = useHeadings
       ? '<h2>第二章 图片</h2><p>开头的文字。</p><p id="sec2">锚点之后的文字。</p>'
-          '<p><img src="../images/pic.png" alt="插图"/></p>'
-      : '<p>普通段落三。</p><p>普通段落四。</p><p><img src="../images/pic.png" alt="插图"/></p>';
+          '<p><img src="$picSrc" alt="插图"/></p>'
+      : '<p>普通段落三。</p><p>普通段落四。</p><p><img src="$picSrc" alt="插图"/></p>';
   final ch3Body = useHeadings
       ? '<h1>第三章 尾声</h1><p>全书完。</p>'
       : '<p>普通段落五。</p><p>普通段落六。</p>';
@@ -116,8 +130,10 @@ Uint8List buildEpubFixture({
       '<dc:description>$description</dc:description>'
       '</metadata>'
       '<manifest>'
-      '<item id="cover" href="images/cover.png" media-type="image/png" properties="cover-image"/>'
-      '<item id="pic" href="images/pic.png" media-type="image/png"/>'
+      '<item id="cover" href="images/cover.${useSvgAssets ? 'svg' : 'png'}" '
+      'media-type="${useSvgAssets ? 'image/svg+xml' : 'image/png'}" properties="cover-image"/>'
+      '<item id="pic" href="${useSvgAssets ? 'images/ill.svg' : 'images/pic.png'}" '
+      'media-type="${useSvgAssets ? 'image/svg+xml' : 'image/png'}"/>'
       '<item id="css" href="styles/style.css" media-type="text/css"/>'
       '<item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>'
       '<item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>'

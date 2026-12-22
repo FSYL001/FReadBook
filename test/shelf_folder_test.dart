@@ -1,20 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:novelreader/app.dart';
-import 'package:novelreader/screens/bookshelf/book_cover.dart';
-import 'package:novelreader/screens/bookshelf/group_shelf_page.dart';
-import 'package:novelreader/services/app_services.dart';
+import 'package:fread/app.dart';
+import 'package:fread/screens/bookshelf/book_cover.dart';
+import 'package:fread/screens/bookshelf/group_shelf_page.dart';
+import 'package:fread/services/app_services.dart';
 
 void main() {
   late Directory tempDir;
   late AppServices services;
 
   setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('freadbook_folder_');
+    tempDir = await Directory.systemTemp.createTemp('fread_folder_');
     services = await AppServices.bootstrap(dataRoot: tempDir.path);
     final bytes = Uint8List.fromList(utf8.encode('第一章 开始\n这是正文第一段。\n这是正文第二段。\n'));
     final parsed = await services.importer.parseBytes(bytes, '文件夹里的书.txt');
@@ -77,5 +76,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(GroupShelfPage), findsOneWidget);
     expect(find.text('文件夹里的书'), findsWidgets);
+  });
+
+  testWidgets('书架多选状态下返回键 / ESC 只退出多选，不离开书架', (tester) async {
+    tester.view.physicalSize = const Size(900, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final bytes = Uint8List.fromList(utf8.encode('第一章 多选\n这是多选测试的正文。\n'));
+    await tester.runAsync(() async {
+      final parsed = await services.importer.parseBytes(bytes, '多选测试.txt');
+      await services.library.importParsed(parsed, bytes);
+    });
+
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('多选测试'), findsWidgets);
+
+    await tester.longPress(find.text('多选测试').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已选 1 项'), findsOneWidget);
+
+    // 系统返回键（Android 返回 / Windows 返回）
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已选 1 项'), findsNothing);
+    expect(find.text('书源'), findsOneWidget);
+
+    // 桌面端 ESC
+    await tester.longPress(find.text('多选测试').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已选 1 项'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已选 1 项'), findsNothing);
+    expect(find.text('书源'), findsOneWidget);
   });
 }

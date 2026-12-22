@@ -1,4 +1,4 @@
-package com.example.novelreader
+﻿package com.example.fread
 
 import io.flutter.embedding.android.FlutterActivity
 

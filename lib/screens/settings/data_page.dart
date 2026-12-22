@@ -59,7 +59,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
     try {
       final jsonText = backup.buildExportJson(note: 'manual');
       final bytes = Uint8List.fromList(utf8.encode(jsonText));
-      final fileName = '阅读备份_${formatTimestampCompact(DateTime.now())}.json';
+    final fileName = 'Fread备份_${formatTimestampCompact(DateTime.now())}.json';
       bool saved = false;
       try {
         final uri = await FilePicker.saveFile(

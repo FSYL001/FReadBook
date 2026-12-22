@@ -1,4 +1,4 @@
-// 生成演示用的示例文件（TXT UTF-8 / TXT GBK / EPUB）。
+﻿// 生成演示用的示例文件（TXT UTF-8 / TXT GBK / EPUB）。
 // 用法：在项目根目录执行 `dart run tool/gen_samples.dart`
 import 'dart:convert';
 import 'dart:io';
@@ -128,7 +128,7 @@ Uint8List _buildEpub() {
     '<?xml version="1.0" encoding="utf-8"?>'
         '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">'
         '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
-        '<dc:identifier id="bookid">urn:uuid:freadbook-sample</dc:identifier>'
+        '<dc:identifier id="bookid">urn:uuid:fread-sample</dc:identifier>'
         '<dc:title>星海拾遗</dc:title>'
         '<dc:creator>示例作者</dc:creator>'
         '<dc:language>zh-CN</dc:language>'
@@ -156,3 +156,4 @@ void main() {
   File('samples/示例小说-星海拾遗.epub').writeAsBytesSync(epub);
   stdout.writeln('已生成 EPUB 示例：samples/示例小说-星海拾遗.epub（${epub.length} 字节）');
 }
+

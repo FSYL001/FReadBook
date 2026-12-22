@@ -10,6 +10,8 @@ import 'app_paths.dart';
 import 'import_service.dart';
 import 'local_store.dart';
 
+const Object _keepValue = Object();
+
 /// 一次导入操作的结果。
 class ImportOutcome {
   final Book book;
@@ -553,16 +555,19 @@ class LibraryService extends ChangeNotifier {
     required double chapterProgress,
     DateTime? readAt,
     bool persistNow = false,
+    Object? cfi = _keepValue,
   }) {
     final b = _books[bookId];
     if (b == null) return;
     final maxChapter = b.totalChapters > 0 ? b.totalChapters - 1 : 0;
     final clampedChapter = chapterIndex.clamp(0, maxChapter);
+    final nextCfi = identical(cfi, _keepValue) ? b.currentCfi : cfi;
     _books[bookId] = b.copyWith(
       currentChapter: clampedChapter,
       currentOffset: charOffset < 0 ? 0 : charOffset,
       currentChapterProgress: chapterProgress.clamp(0.0, 1.0),
       lastReadAt: readAt ?? DateTime.now(),
+      currentCfi: nextCfi,
     );
     notifyListeners();
     _persistSoon(immediate: persistNow);

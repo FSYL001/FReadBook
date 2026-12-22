@@ -1,18 +1,18 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:novelreader/app.dart';
-import 'package:novelreader/models/book.dart';
-import 'package:novelreader/models/reading_settings.dart';
-import 'package:novelreader/screens/reader/reader_page.dart';
-import 'package:novelreader/screens/reader/reader_settings_widgets.dart';
-import 'package:novelreader/screens/reader/search_page.dart';
-import 'package:novelreader/services/app_services.dart';
-import 'package:novelreader/services/settings_service.dart';
+import 'package:fread/app.dart';
+import 'package:fread/models/book.dart';
+import 'package:fread/models/reading_settings.dart';
+import 'package:fread/screens/reader/reader_page.dart';
+import 'package:fread/screens/reader/reader_settings_widgets.dart';
+import 'package:fread/screens/reader/search_page.dart';
+import 'package:fread/services/app_services.dart';
+import 'package:fread/services/settings_service.dart';
 import 'package:provider/provider.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -47,7 +47,7 @@ void main() {
   }
 
   setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('freadbook_flow_');
+    tempDir = await Directory.systemTemp.createTemp('fread_flow_');
     services = await AppServices.bootstrap(dataRoot: tempDir.path);
     book = await importTxt('测试小说.txt', _sampleText());
     // 预热内容缓存，避免 widget 测试主体里等待真实文件 I/O。
@@ -253,6 +253,39 @@ void main() {
     expect(services.settings.reader.lineHeight, 2.05);
     // 段落间距滑杆存在（两个「行距」标签之一 + 「段距」）
     expect(find.text('段距'), findsOneWidget);
+    // 排版设置下方新增功能入口
+    expect(find.text('AI拆分'), findsOneWidget);
+    expect(find.text('角色管理'), findsOneWidget);
+    expect(find.text('朗读引擎'), findsOneWidget);
+
+    // 点击 AI拆分 进入设置栏：默认关闭、开关不可打开、API Key 与其它入口灰色不可用
+    await tester.ensureVisible(find.text('AI拆分'));
+    await tester.pump();
+    await tester.tap(find.text('AI拆分'));
+    await pumpFrames(tester);
+    expect(find.text('关闭（暂未开放）'), findsOneWidget);
+    expect(find.text('API Key 配置'), findsOneWidget);
+    final aiSwitch = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+    expect(aiSwitch.value, isFalse);
+    expect(aiSwitch.onChanged, isNull);
+    final apiField = tester.widget<TextField>(find.byType(TextField));
+    expect(apiField.enabled, isFalse);
+    expect(find.text('角色管理'), findsOneWidget);
+    expect(find.text('朗读引擎'), findsOneWidget);
+    // 角色管理/朗读引擎为普通灰色行，没有可点击的 InkWell
+    expect(
+      find.ancestor(of: find.text('角色管理'), matching: find.byType(InkWell)),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(of: find.text('朗读引擎'), matching: find.byType(InkWell)),
+      findsNothing,
+    );
+
+    // 返回排版设置，再返回设置主面板
+    await tester.tap(find.byTooltip('返回上一级'));
+    await tester.pump();
+    expect(find.text('页边距'), findsOneWidget);
 
     await tester.tap(find.byTooltip('返回上一级'));
     await tester.pump();
@@ -507,3 +540,4 @@ void main() {
     expect(find.byType(ReaderPage), findsNothing);
   });
 }
+

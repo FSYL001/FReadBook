@@ -7,12 +7,15 @@ import 'package:flutter/gestures.dart'
     show PointerScrollEvent, PointerSignalEvent, kPrimaryButton;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_config.dart';
+import '../../core/epub/epub_cfi.dart';
 import '../../core/reader/paginator.dart';
 import '../../core/reader/reader_typography.dart';
 import '../../core/utils/format.dart';
@@ -27,6 +30,7 @@ import '../../widgets/common.dart';
 import 'bookmark_note_sheet.dart';
 import 'catalog_sheet.dart';
 import 'paragraph_comments_sheet.dart';
+import 'reader_inline_box_text.dart';
 import 'reader_settings_panel.dart';
 import 'reader_widgets.dart';
 import 'search_page.dart';
@@ -158,6 +162,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       final chapterIndex = _chapterIndex;
       final charOffset = _currentCharOffset;
       final chapterProgress = _currentChapterProgress;
+      final cfi = _currentCfi();
       _pendingMs = 0;
       scheduleMicrotask(() {
         library.updateProgress(
@@ -165,6 +170,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           chapterIndex: chapterIndex,
           charOffset: charOffset,
           chapterProgress: chapterProgress,
+          cfi: cfi,
           persistNow: true,
         );
         final seconds = pendingMs ~/ 1000;
@@ -217,9 +223,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         });
         return;
       }
-      final ci = book.currentChapter.clamp(0, content.chapters.length - 1);
-      final chapter = content.chapters[ci];
-      final offset = book.currentOffset.clamp(0, chapter.plainText.length);
+      var ci = book.currentChapter.clamp(0, content.chapters.length - 1);
+      var chapter = content.chapters[ci];
+      var offset = book.currentOffset.clamp(0, chapter.plainText.length);
+      // EPUB 优先用保存的 CFI 定位；旧书或 CFI 失效时回退到章节 + 偏移。
+      if (book.type == BookType.epub &&
+          book.currentCfi != null &&
+          book.currentCfi!.isNotEmpty) {
+        final located = EpubCfiLocator.locate(content, book.currentCfi!);
+        if (located != null &&
+            located.chapterIndex >= 0 &&
+            located.chapterIndex < content.chapters.length) {
+          ci = located.chapterIndex;
+          chapter = content.chapters[ci];
+          offset = located.charOffset.clamp(0, chapter.plainText.length);
+        }
+      }
       final blockIndex = chapter.blockIndexForOffset(offset);
       _content = content;
       _chapterIndex = ci;
@@ -243,6 +262,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         chapterIndex: ci,
         charOffset: offset,
         chapterProgress: _currentChapterProgress,
+        cfi: EpubCfiLocator.cfiForPosition(content, ci, offset),
       );
     } catch (e) {
       if (!mounted) return;
@@ -287,8 +307,15 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       chapterIndex: _chapterIndex,
       charOffset: _currentCharOffset,
       chapterProgress: _currentChapterProgress,
+      cfi: _currentCfi(),
       persistNow: persistNow,
     );
+  }
+
+  String? _currentCfi() {
+    final content = _content;
+    if (content == null) return null;
+    return EpubCfiLocator.cfiForPosition(content, _chapterIndex, _currentCharOffset);
   }
 
   void _syncProgressNotifier() {
@@ -1083,8 +1110,21 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       secondaryColor: secondaryColor,
       isBlockStart: isBlockStart,
       linkColor: linkColor,
+      blockBackground: block.backgroundColor,
     );
-    Widget child = Text.rich(span, textScaler: TextScaler.noScaling);
+    final boxes = ReaderTypography.inlineBoxesForSlice(
+      block,
+      sliceStart,
+      sliceEnd,
+      settings,
+      isBlockStart: isBlockStart,
+    );
+    Widget child = ReaderInlineBoxText(
+      span: span,
+      boxes: boxes,
+      fontSize: settings.fontSize,
+      textAlign: ReaderTypography.textAlignFor(block),
+    );
     if (block.hasLink) {
       final id = '$linkScope-$chapterIndex-$blockIndex-$sliceStart-$sliceEnd';
       final key = _linkKeys.putIfAbsent(id, () => GlobalKey());
@@ -1100,6 +1140,34 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       child = KeyedSubtree(key: key, child: child);
     }
     return child;
+  }
+
+  /// 应用块级 CSS 背景/边框/内边距（与分页测量的留白保持一致）。
+  Widget _wrapBlockCss(
+    ContentBlock block,
+    ReaderSettings settings,
+    Widget child,
+  ) {
+    final decoration = ReaderTypography.blockDecoration(block, settings);
+    final padding = ReaderTypography.blockPadding(block, settings);
+    final border = ReaderTypography.blockBorderInsets(block, settings);
+    if (decoration == null &&
+        padding.left == 0 &&
+        padding.right == 0 &&
+        padding.top == 0 &&
+        padding.bottom == 0) {
+      return child;
+    }
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        padding.left + border.left,
+        padding.top + border.top,
+        padding.right + border.right,
+        padding.bottom + border.bottom,
+      ),
+      decoration: decoration,
+      child: child,
+    );
   }
 
   /// 当前段对应的段评（同时兼容旧数据按段落原文匹配）。
@@ -1147,16 +1215,40 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           height: 30,
           child: Center(
             child: Stack(
+              clipBehavior: Clip.none,
               alignment: Alignment.center,
               children: [
-                Icon(Icons.mode_comment_rounded, size: 23, color: theme.colorScheme.primary),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 1.5),
+                // 小尾巴让椭圆气泡仍像“评论气泡”。
+                Positioned(
+                  right: 3,
+                  bottom: 4,
+                  child: Transform.rotate(
+                    angle: math.pi / 4,
+                    child: Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.primary,
+                        borderRadius: BorderRadius.circular(1),
+                      ),
+                    ),
+                  ),
+                ),
+                Container(
+                  key: const ValueKey('reader-comment-bubble'),
+                  height: 22,
+                  constraints: const BoxConstraints(minWidth: 22),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: ShapeDecoration(
+                    color: theme.colorScheme.primary,
+                    shape: const StadiumBorder(),
+                  ),
                   child: Text(
                     label,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: count > 9 ? 8 : 9,
-                      height: 1,
+                      height: 1.05,
                       fontWeight: FontWeight.w800,
                       color: insideColor,
                     ),
@@ -1236,6 +1328,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         text: span,
         textDirection: Directionality.of(context),
         textScaler: TextScaler.noScaling,
+        textAlign: ReaderTypography.textAlignFor(block) ?? TextAlign.start,
+        locale: Localizations.maybeLocaleOf(context),
       )..layout(maxWidth: box.size.width);
       final position = painter.getPositionForOffset(local);
       painter.dispose();
@@ -1250,29 +1344,56 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       final blockOffset = ref.sliceStart + delta;
       final target = _linkAt(block, blockOffset);
       if (target != null) {
-        _followParagraphLink(target.chapterIndex, target.offset);
+        if (target.href != null) {
+          _openExternalLink(target.href!);
+        } else if (target.chapterIndex != null) {
+          _followParagraphLink(target.chapterIndex!, target.offset ?? 0);
+        }
         return true;
       }
     }
     return false;
   }
 
-  ({int chapterIndex, int offset})? _linkAt(ContentBlock block, int charOffset) {
+  ({int? chapterIndex, int? offset, String? href})? _linkAt(
+    ContentBlock block,
+    int charOffset,
+  ) {
     var pos = 0;
-    ({int chapterIndex, int offset})? last;
+    ({int? chapterIndex, int? offset, String? href})? last;
     for (final run in block.runs) {
       if (run.isImage) continue;
       final text = run.text ?? '';
       final start = pos;
       final end = pos + text.length;
       pos = end;
-      if (run.linkChapter == null) continue;
-      final target = (chapterIndex: run.linkChapter!, offset: run.linkOffset ?? 0);
+      if (run.linkChapter == null && run.linkHref == null) continue;
+      final target = (
+        chapterIndex: run.linkChapter,
+        offset: run.linkOffset,
+        href: run.linkHref,
+      );
       last = target;
       if (charOffset >= start && charOffset < end) return target;
     }
     if (last != null && charOffset >= pos) return last;
     return null;
+  }
+
+  Future<void> _openExternalLink(String href) async {
+    _hideMenu();
+    FocusManager.instance.primaryFocus?.unfocus();
+    final uri = Uri.tryParse(href);
+    if (uri == null) {
+      _showReaderSnack('无法打开链接：$href');
+      return;
+    }
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) _showReaderSnack('无法打开链接：$href');
+    } catch (_) {
+      if (mounted) _showReaderSnack('无法打开链接：$href');
+    }
   }
 
   void _followParagraphLink(int chapterIndex, int offset) {
@@ -1419,14 +1540,23 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
               constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.72),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: Image.file(
-                  file,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text('图片无法显示', style: TextStyle(color: secondaryColor)),
-                  ),
-                ),
+                child: imageName.toLowerCase().endsWith('.svg')
+                    ? SvgPicture.file(
+                        file,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text('图片无法显示', style: TextStyle(color: secondaryColor)),
+                        ),
+                      )
+                    : Image.file(
+                        file,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text('图片无法显示', style: TextStyle(color: secondaryColor)),
+                        ),
+                      ),
               ),
             ),
           ),
@@ -1445,17 +1575,21 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: _buildSelectableText(
-              _chapterIndex,
-              index,
-              0,
-              block.text.length,
-              true,
+            child: _wrapBlockCss(
               block,
               settings,
-              textColor,
-              secondaryColor,
-              linkScope: 'scroll',
+              _buildSelectableText(
+                _chapterIndex,
+                index,
+                0,
+                block.text.length,
+                true,
+                block,
+                settings,
+                textColor,
+                secondaryColor,
+                linkScope: 'scroll',
+              ),
             ),
           ),
           SizedBox(
@@ -1626,13 +1760,23 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
             height: unit.imageDisplayHeight,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: Image.file(
-                file,
-                fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => Center(
-                  child: Text('图片无法显示', style: TextStyle(color: secondaryColor, fontSize: 13)),
-                ),
-              ),
+              child: (unit.imageName ?? '').toLowerCase().endsWith('.svg')
+                  ? SvgPicture.file(
+                      file,
+                      fit: BoxFit.contain,
+                      width: unit.imageDisplayWidth,
+                      height: unit.imageDisplayHeight,
+                      errorBuilder: (_, __, ___) => Center(
+                        child: Text('图片无法显示', style: TextStyle(color: secondaryColor, fontSize: 13)),
+                      ),
+                    )
+                  : Image.file(
+                      file,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => Center(
+                        child: Text('图片无法显示', style: TextStyle(color: secondaryColor, fontSize: 13)),
+                      ),
+                    ),
             ),
           ),
         ),
@@ -1644,17 +1788,21 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: _buildSelectableText(
-              _chapterIndex,
-              unit.blockIndex,
-              unit.startChar,
-              unit.endChar,
-              unit.isBlockStart,
+            child: _wrapBlockCss(
               block,
               settings,
-              textColor,
-              secondaryColor,
-              linkScope: 'page',
+              _buildSelectableText(
+                _chapterIndex,
+                unit.blockIndex,
+                unit.startChar,
+                unit.endChar,
+                unit.isBlockStart,
+                block,
+                settings,
+                textColor,
+                secondaryColor,
+                linkScope: 'page',
+              ),
             ),
           ),
           SizedBox(

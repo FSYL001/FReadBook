@@ -1,10 +1,10 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:chinese_codec/chinese_codec.dart' as cc;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:novelreader/core/parsers/txt_parser.dart';
-import 'package:novelreader/models/chapter.dart';
+import 'package:fread/core/parsers/txt_parser.dart';
+import 'package:fread/models/chapter.dart';
 
 List<int> _utf16le(String text, {bool bom = true}) {
   final out = <int>[];

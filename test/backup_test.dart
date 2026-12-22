@@ -3,10 +3,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:novelreader/models/app_settings.dart';
-import 'package:novelreader/models/book.dart';
-import 'package:novelreader/models/reading_settings.dart';
-import 'package:novelreader/services/app_services.dart';
+import 'package:fread/models/app_settings.dart';
+import 'package:fread/models/book.dart';
+import 'package:fread/models/reading_settings.dart';
+import 'package:fread/services/app_services.dart';
 
 void main() {
   late Directory dirA;
@@ -15,8 +15,8 @@ void main() {
   late AppServices b;
 
   setUp(() async {
-    dirA = await Directory.systemTemp.createTemp('freadbook_a_');
-    dirB = await Directory.systemTemp.createTemp('freadbook_b_');
+    dirA = await Directory.systemTemp.createTemp('fread_a_');
+    dirB = await Directory.systemTemp.createTemp('fread_b_');
     a = await AppServices.bootstrap(dataRoot: dirA.path);
     b = await AppServices.bootstrap(dataRoot: dirB.path);
   });
@@ -38,7 +38,13 @@ void main() {
 
   test('导出 JSON 包含要求的数据，不含书籍文件与正文', () async {
     final book = await importTxt(a, '测试书.txt', '第一章 开始\n内容一。\n第二章 继续\n内容二。');
-    a.library.updateProgress(book.id, chapterIndex: 1, charOffset: 2, chapterProgress: 0.5);
+    a.library.updateProgress(
+      book.id,
+      chapterIndex: 1,
+      charOffset: 2,
+      chapterProgress: 0.5,
+      cfi: 'epubcfi(/6/2!/4/2/1:3)',
+    );
     a.library.addBookmark(
       book.id,
       chapterIndex: 0,
@@ -67,13 +73,14 @@ void main() {
 
     final json = a.backup.buildExportJson();
     final data = jsonDecode(json) as Map<String, dynamic>;
-    expect(data['format'], 'freadbook-backup');
+    expect(data['format'], 'fread-backup');
     expect(data['formatVersion'], 1);
     expect(data['books'], hasLength(1));
     final entry = (data['books'] as List).first as Map<String, dynamic>;
     expect(entry['title'], '测试书');
     expect(entry['progress']['chapterIndex'], 1);
     expect(entry['progress']['charOffset'], 2);
+    expect(entry['progress']['cfi'], 'epubcfi(/6/2!/4/2/1:3)');
     expect(entry['bookmarks'], hasLength(1));
     expect(entry['notes'], hasLength(1));
     expect(entry['groupName'], '我的分组');
@@ -93,7 +100,13 @@ void main() {
     final bookA = await importTxt(a, '测试书.txt', '第一章 开始\n内容一。\n第二章 继续\n内容二。');
     final group = a.library.addGroup('系列')!;
     await a.library.moveToGroup([bookA.id], group.id);
-    a.library.updateProgress(bookA.id, chapterIndex: 1, charOffset: 2, chapterProgress: 0.5);
+    a.library.updateProgress(
+      bookA.id,
+      chapterIndex: 1,
+      charOffset: 2,
+      chapterProgress: 0.5,
+      cfi: 'epubcfi(/6/2!/4/2/1:3)',
+    );
     a.library.addReadingTime(bookA.id, 300);
     a.library.addBookmark(
       bookA.id,
@@ -131,6 +144,7 @@ void main() {
     expect(restored.currentChapter, 1);
     expect(restored.currentOffset, 2);
     expect(restored.currentChapterProgress, 0.5);
+    expect(restored.currentCfi, 'epubcfi(/6/2!/4/2/1:3)');
     expect(restored.bookmarks, hasLength(1));
     expect(restored.notes, hasLength(1));
     expect(restored.notes.first.content, '这里写得不错');
@@ -169,7 +183,7 @@ void main() {
       () => a.backup.importFromJsonString('{"format":"other"}', createBackupBefore: false),
       throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('不是本应用'))),
     );
-    final v = jsonEncode({'format': 'freadbook-backup', 'formatVersion': 99, 'books': []});
+    final v = jsonEncode({'format': 'fread-backup', 'formatVersion': 99, 'books': []});
     expect(
       () => a.backup.importFromJsonString(v, createBackupBefore: false),
       throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('更高版本'))),

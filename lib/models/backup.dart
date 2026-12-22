@@ -61,6 +61,7 @@ Map<String, dynamic> exportBookEntry(Book book, {String? groupName}) {
       'chapterIndex': book.currentChapter,
       'charOffset': book.currentOffset,
       'chapterProgress': book.currentChapterProgress,
+      if (book.currentCfi != null) 'cfi': book.currentCfi,
       'lastReadAt': book.lastReadAt?.toIso8601String(),
     },
     'readingSeconds': book.readingSeconds,
@@ -87,6 +88,7 @@ Book applyBackupEntryToBook(
   var chapter = book.currentChapter;
   var offset = book.currentOffset;
   var chapterProgress = book.currentChapterProgress;
+  var cfi = book.currentCfi;
   DateTime? lastReadAt = book.lastReadAt;
 
   final progress = entry['progress'];
@@ -100,6 +102,8 @@ Book applyBackupEntryToBook(
     if (rawProgress != null) chapterProgress = rawProgress.clamp(0.0, 1.0);
     final parsedLast = _dateFrom(progress['lastReadAt']);
     if (parsedLast != null) lastReadAt = parsedLast;
+    final rawCfi = progress['cfi'];
+    if (rawCfi is String && rawCfi.trim().isNotEmpty) cfi = rawCfi.trim();
   }
 
   var readingSeconds = book.readingSeconds;
@@ -170,6 +174,7 @@ Book applyBackupEntryToBook(
     currentChapter: chapter,
     currentOffset: offset,
     currentChapterProgress: chapterProgress,
+    currentCfi: cfi,
     lastReadAt: lastReadAt,
     readingSeconds: readingSeconds,
     pinned: pinned,

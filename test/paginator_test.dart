@@ -1,7 +1,7 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:novelreader/core/reader/paginator.dart';
-import 'package:novelreader/models/chapter.dart';
-import 'package:novelreader/models/reading_settings.dart';
+﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:fread/core/reader/paginator.dart';
+import 'package:fread/models/chapter.dart';
+import 'package:fread/models/reading_settings.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

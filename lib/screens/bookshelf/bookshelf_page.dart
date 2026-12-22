@@ -475,9 +475,15 @@ class _BookshelfPageState extends State<BookshelfPage> {
       );
     }
 
-    return Scaffold(
-      appBar: appBar,
-      body: Stack(
+    return PopScope(
+      canPop: !_multiSelect,
+      onPopInvokedWithResult: (didPop, result) {
+        // 多选状态下按返回（Android 返回键 / Windows ESC）先退出多选，不离开书架。
+        if (!didPop && _multiSelect) _exitMultiSelect();
+      },
+      child: Scaffold(
+        appBar: appBar,
+        body: Stack(
         children: [
           Column(
             children: [
@@ -591,6 +597,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
               ),
             ),
         ],
+        ),
       ),
     );
   }

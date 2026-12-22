@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.novelreader"
+    namespace = "com.example.fread"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.novelreader"
+        applicationId = "com.example.fread"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         // 目标 Android 8.0（API 26）及以上

@@ -5,13 +5,14 @@ import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:novelreader/app.dart';
-import 'package:novelreader/core/app_config.dart';
-import 'package:novelreader/models/app_settings.dart';
-import 'package:novelreader/models/book.dart';
-import 'package:novelreader/models/chapter.dart';
-import 'package:novelreader/screens/reader/reader_page.dart';
-import 'package:novelreader/services/app_services.dart';
+import 'package:fread/app.dart';
+import 'package:fread/core/app_config.dart';
+import 'package:fread/core/epub/epub_cfi.dart';
+import 'package:fread/models/app_settings.dart';
+import 'package:fread/models/book.dart';
+import 'package:fread/models/chapter.dart';
+import 'package:fread/screens/reader/reader_page.dart';
+import 'package:fread/services/app_services.dart';
 
 import 'helpers/test_epub.dart';
 
@@ -22,7 +23,7 @@ void main() {
   late BookContent content;
 
   setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('freadbook_features_');
+    tempDir = await Directory.systemTemp.createTemp('fread_features_');
     services = await AppServices.bootstrap(dataRoot: tempDir.path);
     final bytes = buildEpubFixture(title: '链接测试书', withLinks: true);
     final parsed = await services.importer.parseBytes(bytes, '链接测试书.epub');
@@ -84,6 +85,41 @@ void main() {
     final secondLink = linkedBlocks[1].runs.firstWhere((r) => r.isLink);
     expect(secondLink.linkChapter, 2);
     expect(secondLink.linkOffset, 0);
+  });
+
+  testWidgets('EPUB 打开时优先按已保存的 CFI 定位，并继续写回 CFI', (tester) async {
+    final targetChapter = 1;
+    final targetText = content.chapters[targetChapter].plainText;
+    final targetOffset = targetText.indexOf('锚点之后的文字。');
+    expect(targetOffset, greaterThanOrEqualTo(0));
+    final cfi = EpubCfiLocator.cfiForPosition(
+      content,
+      targetChapter,
+      targetOffset,
+    );
+    expect(cfi, isNotNull);
+    // 故意把旧的章节/偏移存到开头，验证阅读页改用 CFI 定位。
+    services.library.updateProgress(
+      book.id,
+      chapterIndex: 0,
+      charOffset: 0,
+      chapterProgress: 0,
+      cfi: cfi,
+    );
+
+    setSurface(tester, const Size(900, 700));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+    await pumpFrames(tester);
+
+    final updated = services.library.byId(book.id)!;
+    expect(updated.currentChapter, targetChapter);
+    expect(updated.currentOffset, greaterThanOrEqualTo(0));
+    expect(updated.currentCfi, isNotNull);
+    expect(EpubCfi.tryParse(updated.currentCfi!), isNotNull);
+
+    await exitReaderByBack(tester);
   });
 
   testWidgets('选字菜单是小长条工具栏，并可写段评', (tester) async {
@@ -221,7 +257,7 @@ void main() {
     await tester.pumpAndSettle();
     await openBook(tester);
 
-    final icon = find.byIcon(Icons.mode_comment_rounded);
+    final icon = find.byKey(const ValueKey('reader-comment-bubble'));
     expect(icon, findsOneWidget);
     expect(find.text('1'), findsOneWidget);
     await tester.tapAt(tester.getCenter(icon));
@@ -291,13 +327,13 @@ void main() {
     await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     expect(fields, findsNWidgets(2));
-    await tester.enterText(fields.at(0), '风月书友');
+    await tester.enterText(fields.at(0), 'Fread书友');
     await tester.enterText(fields.at(1), '喜欢看书，也喜欢写段评。');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
-    expect(services.settings.app.nickname, '风月书友');
+    expect(services.settings.app.nickname, 'Fread书友');
     expect(services.settings.app.bio, '喜欢看书，也喜欢写段评。');
-    expect(find.text('风月书友'), findsOneWidget);
+    expect(find.text('Fread书友'), findsOneWidget);
     expect(find.text('喜欢看书，也喜欢写段评。'), findsOneWidget);
   });
 

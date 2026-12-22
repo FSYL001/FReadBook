@@ -534,8 +534,9 @@ Future<void> showFontPickerSheet(BuildContext context) {
 /// 排版设置：行距（预设 + 滑杆）、段距滑杆、页边距（5 档 + 自定义）。
 class TypographyControls extends StatefulWidget {
   final SettingsService service;
+  final VoidCallback? onAiSplitTap;
 
-  const TypographyControls({super.key, required this.service});
+  const TypographyControls({super.key, required this.service, this.onAiSplitTap});
 
   @override
   State<TypographyControls> createState() => _TypographyControlsState();
@@ -682,7 +683,80 @@ class _TypographyControlsState extends State<TypographyControls> {
             },
           ),
         ],
+        const SizedBox(height: 12),
+        const Divider(height: 1),
+        _FeatureRow(
+          icon: Icons.auto_awesome_outlined,
+          label: 'AI拆分',
+          enabled: true,
+          onTap: widget.onAiSplitTap,
+        ),
+        const Divider(height: 1),
+        const _FeatureRow(
+          icon: Icons.people_outline,
+          label: '角色管理',
+          enabled: false,
+        ),
+        const Divider(height: 1),
+        const _FeatureRow(
+          icon: Icons.record_voice_over_outlined,
+          label: '朗读引擎',
+          enabled: false,
+        ),
+        const Divider(height: 1),
       ],
+    );
+  }
+}
+
+/// 排版设置下方的功能入口：未启用的入口显示为灰色且不可点击。
+class _FeatureRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool enabled;
+  final VoidCallback? onTap;
+
+  const _FeatureRow({
+    required this.icon,
+    required this.label,
+    required this.enabled,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final color = enabled
+        ? scheme.onSurface
+        : scheme.onSurface.withValues(alpha: 0.38);
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
+      child: Row(
+        children: [
+          Icon(icon, size: 19, color: enabled ? scheme.onSurfaceVariant : color),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const Spacer(),
+          Icon(
+            enabled ? Icons.chevron_right : Icons.lock_outline,
+            size: enabled ? 20 : 16,
+            color: enabled ? scheme.onSurfaceVariant : color,
+          ),
+        ],
+      ),
+    );
+    if (!enabled || onTap == null) return row;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: row,
     );
   }
 }

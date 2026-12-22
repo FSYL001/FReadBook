@@ -8,6 +8,9 @@ import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
 import '../../models/chapter.dart';
+import '../epub/epub_cfi.dart';
+import '../epub/epub_css.dart';
+import '../epub/epub_html_reader.dart';
 import 'txt_parser.dart';
 
 /// EPUB 解析结果。
@@ -55,6 +58,7 @@ class _ManifestItem {
   final String path;
   final String mediaType;
   final String properties;
+  final String? fallback;
 
   const _ManifestItem({
     required this.id,
@@ -62,6 +66,7 @@ class _ManifestItem {
     required this.path,
     required this.mediaType,
     required this.properties,
+    this.fallback,
   });
 }
 
@@ -114,8 +119,6 @@ class _ChapterSource {
   });
 }
 
-typedef _LinkTarget = ({String path, String? fragment});
-
 /// EPUB 解析器。
 ///
 /// 优先使用书内目录；书内没有目录时返回 [EpubParseResult.needsSmartSplit] 为 true，
@@ -129,6 +132,7 @@ class EpubParser {
   EpubParser._();
 
   static const Set<String> _rasterExts = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'};
+  static const Set<String> _imageExts = {..._rasterExts, 'svg'};
 
   /// 解析 EPUB 字节。
   ///
@@ -163,7 +167,19 @@ class EpubParser {
 
     String readText(ArchiveFile f) {
       final data = f.readBytes() ?? f.content;
-      final text = utf8.decode(data, allowMalformed: true);
+      String text;
+      if (data.length >= 2 &&
+          ((data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF))) {
+        // EPUB 3.3 要求内容文档使用 UTF-8 或 UTF-16；按 BOM 识别 UTF-16。
+        final littleEndian = data[0] == 0xFF && data[1] == 0xFE;
+        final units = <int>[];
+        for (var i = 2; i + 1 < data.length; i += 2) {
+          units.add(littleEndian ? data[i] | (data[i + 1] << 8) : (data[i] << 8) | data[i + 1]);
+        }
+        text = String.fromCharCodes(units);
+      } else {
+        text = utf8.decode(data, allowMalformed: true);
+      }
       // 去掉可能存在的 BOM
       if (text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF) return text.substring(1);
       return text;
@@ -278,6 +294,7 @@ class EpubParser {
         path: path,
         mediaType: (item.getAttribute('media-type') ?? '').toLowerCase(),
         properties: (item.getAttribute('properties') ?? '').toLowerCase(),
+        fallback: item.getAttribute('fallback'),
       );
     }
     if (manifest.isEmpty) {
@@ -288,15 +305,46 @@ class EpubParser {
     final spineTocId = spineEl.getAttribute('toc');
     final spineItems = <_ManifestItem>[];
     final spinePaths = <String>[];
-    for (final itemref in _byLocal(spineEl, 'itemref')) {
-      if ((itemref.getAttribute('linear') ?? '').toLowerCase() == 'no') continue;
+    final spineCfiByPath = <String, String>{};
+    int xmlChildStep(XmlElement parent, XmlElement child) {
+      final children = parent.childElements.toList();
+      final idx = children.indexOf(child);
+      return (idx < 0 ? 1 : idx + 1) * 2;
+    }
+    final spineStep = xmlChildStep(opfRoot, spineEl);
+    final spineId = spineEl.getAttribute('id');
+    final spineStepText = '/$spineStep${(spineId == null || spineId.isEmpty) ? '' : '[${EpubCfi.escapeAssertion(spineId)}]'}';
+    final itemrefs = _byLocal(spineEl, 'itemref');
+    for (final itemref in itemrefs) {
+      final itemrefStep = xmlChildStep(spineEl, itemref);
+      // 即使 linear=no 也计入 itemref 的元素序号，保证 CFI 稳定。
+      final itemrefId = itemref.getAttribute('id');
+      final prefix = '$spineStepText/$itemrefStep${(itemrefId == null || itemrefId.isEmpty) ? '' : '[${EpubCfi.escapeAssertion(itemrefId)}]'}';
+      final isLinear = (itemref.getAttribute('linear') ?? '').toLowerCase() != 'no';
       final idref = itemref.getAttribute('idref');
       if (idref == null) continue;
       final item = manifest[idref];
       if (item == null) continue;
-      if (!spinePaths.contains(item.path)) {
-        spineItems.add(item);
-        spinePaths.add(item.path);
+      // 非线性 spine 项通常用于脚注/补充页面。目录导航文档（nav）不重复当正文，
+      // 其余非线性项保留，确保书内链接目标不丢失。
+      final isNav = item.properties.split(RegExp(r'\s+')).contains('nav');
+      if (!isLinear && isNav) continue;
+      // 按 EPUB 规范沿 manifest fallback 链寻找可阅读的内容类型。
+      var resolved = item;
+      var fallbackDepth = 0;
+      while (!_isReadableSpineItem(resolved) &&
+          resolved.fallback != null &&
+          manifest.containsKey(resolved.fallback)) {
+        if (fallbackDepth++ > 16) break;
+        final next = manifest[resolved.fallback]!;
+        if (identical(next, resolved)) break;
+        resolved = next;
+      }
+      if (!_isReadableSpineItem(resolved)) continue;
+      if (!spinePaths.contains(resolved.path)) {
+        spineItems.add(resolved);
+        spinePaths.add(resolved.path);
+        spineCfiByPath[resolved.path] = prefix;
       }
     }
     if (spineItems.isEmpty) {
@@ -390,14 +438,41 @@ class EpubParser {
     bool tryExtractCoverFromItem(_ManifestItem? item) {
       if (item == null) return false;
       final ext = _extOf(item.path);
-      if (!_rasterExts.contains(ext)) return false;
       final entry = findEntry(item.path);
       if (entry == null) return false;
       final data = entry.readBytes() ?? entry.content;
       if (data.isEmpty) return false;
-      coverBytes = data;
-      coverExt = ext;
-      return true;
+      if (_rasterExts.contains(ext)) {
+        coverBytes = data;
+        coverExt = ext;
+        return true;
+      }
+      if (ext == 'svg') {
+        // SVG 封面：提取内嵌栅格图片作为书架封面。
+        try {
+          final svgDoc = html_parser.parse(readText(entry));
+          final baseDir = p.posix.dirname(item.path) == '.' ? '' : p.posix.dirname(item.path);
+          for (final image in svgDoc.querySelectorAll('image')) {
+            final src = _imageSrcOf(image);
+            if (src == null || src.startsWith('data:')) continue;
+            final imgPath = resolvePath(baseDir, src);
+            final imgExt = _extOf(imgPath);
+            if (!_rasterExts.contains(imgExt)) continue;
+            final imgEntry = findEntry(imgPath);
+            if (imgEntry == null) continue;
+            final imgData = imgEntry.readBytes() ?? imgEntry.content;
+            if (imgData.isEmpty) continue;
+            coverBytes = imgData;
+            coverExt = imgExt;
+            return true;
+          }
+        } catch (_) {}
+        // 纯矢量 SVG 也可直接保存为封面（由阅读器用 SVG 渲染器显示）。
+        coverBytes = data;
+        coverExt = 'svg';
+        return true;
+      }
+      return false;
     }
 
     // 第一优先：properties 含 cover-image
@@ -429,7 +504,7 @@ class EpubParser {
               if (src == null || src.startsWith('data:')) continue;
               final imgPath = resolvePath(baseDir, src);
               final ext = _extOf(imgPath);
-              if (!_rasterExts.contains(ext)) continue;
+              if (!_imageExts.contains(ext)) continue;
               final imgEntry = findEntry(imgPath);
               if (imgEntry != null) {
                 final data = imgEntry.readBytes() ?? imgEntry.content;
@@ -448,7 +523,7 @@ class EpubParser {
     // 第四优先：清单中名称含 cover 的图片
     if (coverBytes == null) {
       final candidates = manifest.values
-          .where((i) => _rasterExts.contains(_extOf(i.path)))
+          .where((i) => _imageExts.contains(_extOf(i.path)))
           .where((i) => i.id.toLowerCase().contains('cover') || i.href.toLowerCase().contains('cover'))
           .toList();
       for (final item in candidates) {
@@ -462,7 +537,7 @@ class EpubParser {
     var imageCounter = 0;
 
     String? registerImageBytes(Uint8List data, String ext) {
-      if (!_rasterExts.contains(ext)) return null;
+      if (!_imageExts.contains(ext)) return null;
       if (data.isEmpty) return null;
       final name = 'img_${(++imageCounter).toString().padLeft(4, '0')}.$ext';
       images[name] = data;
@@ -496,7 +571,7 @@ class EpubParser {
       final cached = imageNameByPath[path];
       if (cached != null) return cached;
       final ext = _extOf(path);
-      if (!_rasterExts.contains(ext)) return null;
+      if (!_imageExts.contains(ext)) return null;
       final entry = findEntry(path);
       if (entry == null) return null;
       final data = entry.readBytes() ?? entry.content;
@@ -505,19 +580,24 @@ class EpubParser {
       return name;
     }
 
-    /// 解析书内链接：返回压缩包内目标文档路径与片段；外部链接/无效链接返回 null。
-    _LinkTarget? resolveLinkTarget(String docPath, String href) {
+    /// 解析书内链接：内部链接返回目标文档路径与片段，外部链接返回 URL。
+    EpubLinkTarget? resolveLinkTarget(String docPath, String href) {
       final raw = href.trim();
       if (raw.isEmpty) return null;
       final lower = raw.toLowerCase();
       if (lower.startsWith('http://') ||
           lower.startsWith('https://') ||
           lower.startsWith('mailto:') ||
-          lower.startsWith('javascript:') ||
+          lower.startsWith('tel:')) {
+        return EpubLinkTarget(external: raw);
+      }
+      if (lower.startsWith('//')) {
+        return EpubLinkTarget(external: 'https:$raw');
+      }
+      if (lower.startsWith('javascript:') ||
           lower.startsWith('data:') ||
-          lower.startsWith('tel:') ||
           lower.startsWith('ftp:') ||
-          lower.startsWith('//')) {
+          lower.startsWith('file:')) {
         return null;
       }
       var pathPart = raw;
@@ -541,13 +621,132 @@ class EpubParser {
         targetPath = resolvePath(baseDir, pathPart);
       }
       if (targetPath.isEmpty) return null;
-      return (path: targetPath, fragment: fragment == null || fragment.isEmpty ? null : fragment);
+      return EpubLinkTarget(
+        docPath: targetPath,
+        fragment: fragment == null || fragment.isEmpty ? null : fragment,
+      );
+    }
+
+    // CSS 文件解析缓存：同一本书的多个章节通常链接同一份样式表。
+    final cssFileCache = <String, List<EpubCssRule>>{};
+
+    List<EpubCssRule> loadCssFile(String cssPath) {
+      final cached = cssFileCache[cssPath];
+      if (cached != null) return cached;
+      final entry = findEntry(cssPath);
+      if (entry == null) {
+        cssFileCache[cssPath] = const [];
+        return const [];
+      }
+      try {
+        final sheet = EpubCssParser.parse(
+          readText(entry),
+          baseUrl: cssPath,
+          importLoader: (href, baseUrl) {
+            final clean = href.split('#').first.split('?').first.trim();
+            if (clean.isEmpty) return null;
+            final baseDir = (baseUrl == null || baseUrl.isEmpty)
+                ? ''
+                : (p.posix.dirname(baseUrl) == '.' ? '' : p.posix.dirname(baseUrl));
+            final target = resolvePath(baseDir, clean);
+            final imported = findEntry(target);
+            if (imported == null) return null;
+            return (css: readText(imported), baseUrl: target);
+          },
+        );
+        cssFileCache[cssPath] = sheet.rules;
+        return sheet.rules;
+      } catch (_) {
+        cssFileCache[cssPath] = const [];
+        return const [];
+      }
+    }
+
+    List<EpubCssRule> collectDocumentStyles(dom.Document doc, String docPath) {
+      final rules = <EpubCssRule>[];
+      var order = 0;
+      void append(List<EpubCssRule> source) {
+        for (final r in source) {
+          rules.add(EpubCssRule(
+            selectors: r.selectors,
+            declarations: r.declarations,
+            order: order++,
+          ));
+        }
+      }
+
+      final docDir = p.posix.dirname(docPath) == '.' ? '' : p.posix.dirname(docPath);
+      for (final el in doc.querySelectorAll('link, style')) {
+        final tag = (el.localName ?? '').toLowerCase();
+        if (tag == 'style') {
+          final cssText = el.text;
+          if (cssText.trim().isEmpty) continue;
+          try {
+            final sheet = EpubCssParser.parse(
+              cssText,
+              baseUrl: docPath,
+              importLoader: (href, baseUrl) {
+                final clean = href.split('#').first.split('?').first.trim();
+                if (clean.isEmpty) return null;
+                final baseDir = (baseUrl == null || baseUrl.isEmpty)
+                    ? ''
+                    : (p.posix.dirname(baseUrl) == '.' ? '' : p.posix.dirname(baseUrl));
+                final target = resolvePath(baseDir, clean);
+                final imported = findEntry(target);
+                if (imported == null) return null;
+                return (css: readText(imported), baseUrl: target);
+              },
+            );
+            append(sheet.rules);
+          } catch (_) {}
+          continue;
+        }
+        final rel = (el.attributes['rel'] ?? '').toLowerCase().split(RegExp(r'\s+'));
+        if (!rel.contains('stylesheet') || rel.contains('alternate')) continue;
+        final media = (el.attributes['media'] ?? '').toLowerCase();
+        if (media.contains('print') && !media.contains('screen') && !media.contains('all')) {
+          continue;
+        }
+        final href = el.attributes['href'];
+        if (href == null || href.trim().isEmpty) continue;
+        final clean = href.split('#').first.split('?').first.trim();
+        final cssPath = resolvePath(docDir, clean);
+        if (cssPath.isEmpty) continue;
+        append(loadCssFile(cssPath));
+      }
+      return rules;
     }
 
     final docBuilds = <_DocumentBuild>[];
     for (final item in spineItems) {
       final entry = findEntry(item.path);
       if (entry == null) continue;
+      final isSvgSpine =
+          item.mediaType == 'image/svg+xml' || item.path.toLowerCase().endsWith('.svg');
+      if (isSvgSpine) {
+        final svgText = readText(entry);
+        final imageName = resolveImage(item.path, p.posix.basename(item.path));
+        if (imageName != null) {
+          final dims = _svgImageDimensions(svgText);
+          docBuilds.add(_DocumentBuild(
+            path: item.path,
+            blocks: [
+              ContentBlock(
+                kind: BlockKind.image,
+                runs: [
+                  InlineRun.image(
+                    imageName,
+                    imageWidth: dims?.$1,
+                    imageHeight: dims?.$2,
+                  ),
+                ],
+              ),
+            ],
+            anchorPositions: const {},
+          ));
+        }
+        continue;
+      }
       List<ContentBlock> blocks;
       Map<String, int> anchors;
       try {
@@ -558,12 +757,16 @@ class EpubParser {
           blocks = const [];
           anchors = const {};
         } else {
-          final builder = _XHtmlBlockBuilder(
+          final rules = collectDocumentStyles(doc, item.path);
+          final reader = EpubHtmlReader(
             imageResolver: (href) => resolveImage(item.path, href),
             linkResolver: (href) => resolveLinkTarget(item.path, href),
+            styleResolver: EpubStyleResolver(EpubStyleSheet(rules)),
+            cfiPrefix: spineCfiByPath[item.path],
           );
-          blocks = builder.build(body);
-          anchors = builder.anchorPositions;
+          final result = reader.build(body);
+          blocks = result.blocks;
+          anchors = result.anchorPositions;
         }
       } catch (_) {
         blocks = const [];
@@ -766,7 +969,9 @@ class EpubParser {
         }
         final newRuns = <InlineRun>[];
         for (final run in block.runs) {
-          if (run.isImage || (run.linkPath == null && run.linkChapter == null)) {
+          if (run.isImage ||
+              run.linkHref != null ||
+              (run.linkPath == null && run.linkChapter == null)) {
             newRuns.add(run);
             continue;
           }
@@ -814,23 +1019,31 @@ class EpubParser {
               }
             }
           }
-          newRuns.add(InlineRun.text(
-            run.text ?? '',
+          newRuns.add(InlineRun(
+            text: run.text,
             bold: run.bold,
             italic: run.italic,
+            underline: run.underline,
+            strikethrough: run.strikethrough,
+            overline: run.overline,
+            color: run.color,
+            backgroundColor: run.backgroundColor,
+            borderColor: run.borderColor,
+            borderWidth: run.borderWidth,
+            borderSides: run.borderSides,
+            borderRadius: run.borderRadius,
+            paddingHorizontal: run.paddingHorizontal,
+            paddingVertical: run.paddingVertical,
+            fontScale: run.fontScale,
+            fontFamily: run.fontFamily,
+            sourceCfi: run.sourceCfi,
+            sourceOffset: run.sourceOffset,
             linkChapter: targetChapter,
             linkOffset: targetChapter == null ? null : targetOffset,
           ));
           changed = true;
         }
-        newBlocks.add(ContentBlock(
-          kind: block.kind,
-          runs: newRuns,
-          level: block.level,
-          ordered: block.ordered,
-          anchor: block.anchor,
-          firstLineIndent: block.firstLineIndent,
-        ));
+        newBlocks.add(block.copyWith(runs: newRuns));
       }
       result.add(changed
           ? Chapter(
@@ -1027,6 +1240,20 @@ class EpubParser {
     return ext.startsWith('.') ? ext.substring(1) : ext;
   }
 
+  /// spine 项是否可直接作为阅读内容解析（XHTML/HTML/SVG）。
+  static bool _isReadableSpineItem(_ManifestItem item) {
+    final media = item.mediaType.trim().toLowerCase();
+    final ext = _extOf(item.path);
+    if (media == 'application/xhtml+xml' || media == 'text/html' || media == 'image/svg+xml') {
+      return true;
+    }
+    if (const {'xhtml', 'html', 'htm', 'svg'}.contains(ext) &&
+        (media.isEmpty || media.contains('xml') || media.contains('html'))) {
+      return true;
+    }
+    return false;
+  }
+
   static String _extOfMime(String mime) {
     switch (mime.toLowerCase().trim()) {
       case 'image/jpeg':
@@ -1038,10 +1265,45 @@ class EpubParser {
         return 'webp';
       case 'image/bmp':
         return 'bmp';
+      case 'image/svg+xml':
+        return 'svg';
       case 'image/png':
       default:
         return 'png';
     }
+  }
+
+  /// 读取 SVG 的 width/height（无则回退 viewBox 尺寸）。
+  static (int, int)? _svgImageDimensions(String svgText) {
+    final tagMatch = RegExp(r'<svg\b[^>]*>', caseSensitive: false, dotAll: true).firstMatch(svgText);
+    if (tagMatch == null) return null;
+    final tag = tagMatch.group(0)!;
+    String? attr(String name) {
+      final m = RegExp('$name\\s*=\\s*["\']([^"\']+)["\']', caseSensitive: false)
+          .firstMatch(tag);
+      return m?.group(1);
+    }
+
+    int? parseDim(String? raw) {
+      if (raw == null) return null;
+      final m = RegExp(r'^\s*([0-9]+(?:\.[0-9]+)?)').firstMatch(raw);
+      if (m == null) return null;
+      final v = double.tryParse(m.group(1)!);
+      if (v == null || v <= 0) return null;
+      return v.round();
+    }
+
+    var w = parseDim(attr('width'));
+    var h = parseDim(attr('height'));
+    if (w == null || h == null) {
+      final vb = attr('viewBox')?.trim().split(RegExp(r'[\s,]+')) ?? const [];
+      if (vb.length == 4) {
+        w ??= parseDim(vb[2]);
+        h ??= parseDim(vb[3]);
+      }
+    }
+    if (w == null || h == null) return null;
+    return (w, h);
   }
 
   static ({String docPath, String? fragment}) _splitHref(
@@ -1166,563 +1428,3 @@ class EpubParser {
 // -----------------------------------------------------------------------------
 // XHTML → ContentBlock 构建器
 // -----------------------------------------------------------------------------
-
-class _InlineStyle {
-  final bool bold;
-  final bool italic;
-  final String? linkPath;
-  final String? linkFragment;
-
-  const _InlineStyle({
-    this.bold = false,
-    this.italic = false,
-    this.linkPath,
-    this.linkFragment,
-  });
-
-  _InlineStyle copyWith({bool? bold, bool? italic}) => _InlineStyle(
-        bold: bold ?? this.bold,
-        italic: italic ?? this.italic,
-        linkPath: linkPath,
-        linkFragment: linkFragment,
-      );
-
-  _InlineStyle withLink(String? path, String? fragment) => _InlineStyle(
-        bold: bold,
-        italic: italic,
-        linkPath: path,
-        linkFragment: fragment,
-      );
-}
-
-class _XHtmlBlockBuilder {
-  _XHtmlBlockBuilder({required this.imageResolver, required this.linkResolver});
-
-  final String? Function(String href) imageResolver;
-  final _LinkTarget? Function(String href) linkResolver;
-
-  final List<ContentBlock> blocks = [];
-  final Map<String, int> anchorPositions = {};
-
-  List<InlineRun> _runs = [];
-  bool _pendingSpace = false;
-  bool _pendingHardSpace = false;
-  bool _pendingHasNewline = false;
-  bool _preserveSpace = false;
-  BlockKind? _forcedKind;
-  bool _listOrdered = false;
-  int _listDepth = 1;
-
-  List<ContentBlock> build(dom.Element root) {
-    _walk(root, const _InlineStyle());
-    _flush();
-    final kept = <ContentBlock>[];
-    final indexMap = <int, int>{};
-    for (var i = 0; i < blocks.length; i++) {
-      final b = blocks[i];
-      if (b.kind == BlockKind.divider || b.hasImage || b.text.trim().isNotEmpty) {
-        indexMap[i] = kept.length;
-        kept.add(b);
-      }
-    }
-    // 锚点在 _walk 阶段按未过滤的 blocks 下标记录；这里换算成过滤后的下标，
-    // 否则遇到空段落时目录跳转/链接定位会偏移。
-    if (kept.length != blocks.length && anchorPositions.isNotEmpty) {
-      final remapped = <String, int>{};
-      for (final entry in anchorPositions.entries) {
-        final old = entry.value;
-        if (old >= blocks.length) {
-          remapped[entry.key] = kept.length;
-          continue;
-        }
-        int? idx;
-        for (var j = old; j < blocks.length; j++) {
-          if (indexMap.containsKey(j)) {
-            idx = indexMap[j];
-            break;
-          }
-        }
-        remapped[entry.key] = idx ?? kept.length;
-      }
-      anchorPositions
-        ..clear()
-        ..addAll(remapped);
-    }
-    return kept;
-  }
-
-  void _walk(dom.Node node, _InlineStyle style) {
-    if (node is dom.Text) {
-      _appendText(node.data, style);
-      return;
-    }
-    if (node is! dom.Element) {
-      if (node is dom.Document || node is dom.DocumentFragment) {
-        for (final child in node.nodes) {
-          _walk(child, style);
-        }
-      }
-      return;
-    }
-    final el = node;
-    final tag = el.localName?.toLowerCase() ?? '';
-    if (tag.isEmpty) {
-      for (final child in el.nodes) {
-        _walk(child, style);
-      }
-      return;
-    }
-    // 忽略脚本/样式/注释类节点
-    if (const {'script', 'style', 'head', 'title', 'meta', 'link', 'noscript', 'template'}.contains(tag)) {
-      return;
-    }
-    if (const {'rt', 'rp'}.contains(tag)) return; // 拼音注释不进入正文
-
-    // 记录锚点
-    final id = el.attributes['id'];
-    if (id != null && id.isNotEmpty) {
-      _markAnchor(id);
-    }
-
-    // 图片
-    if (tag == 'img' || tag == 'image') {
-      _handleImage(el);
-      return;
-    }
-    if (tag == 'svg') {
-      _flush();
-      for (final imageEl in el.querySelectorAll('image')) {
-        _handleImage(imageEl);
-      }
-      return;
-    }
-    if (tag == 'br') {
-      _appendLineBreak();
-      return;
-    }
-    if (tag == 'hr') {
-      _flush();
-      blocks.add(ContentBlock(kind: BlockKind.divider, runs: const []));
-      return;
-    }
-
-    // 标题
-    if (const {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}.contains(tag)) {
-      final level = int.parse(tag.substring(1));
-      _isolatedBlock(
-        kind: BlockKind.heading,
-        level: level,
-        walkChildren: () {
-          for (final child in el.nodes) {
-            _walk(child, style);
-          }
-        },
-      );
-      return;
-    }
-    // 引用
-    if (tag == 'blockquote') {
-      _flush();
-      final savedKind = _forcedKind;
-      _forcedKind = BlockKind.quote;
-      for (final child in el.nodes) {
-        _walk(child, style);
-      }
-      _flush();
-      _forcedKind = savedKind;
-      return;
-    }
-    // 段落类
-    if (const {'p', 'figcaption', 'caption', 'dt', 'dd', 'address', 'pre'}.contains(tag)) {
-      final isPre = tag == 'pre';
-      final savedPreserve = _preserveSpace;
-      if (isPre) _preserveSpace = true;
-      _isolatedBlock(
-        kind: BlockKind.paragraph,
-        firstLineIndent: tag == 'p' && _forcedKind == null,
-        walkChildren: () {
-          for (final child in el.nodes) {
-            _walk(child, style);
-          }
-        },
-      );
-      _preserveSpace = savedPreserve;
-      return;
-    }
-    // 列表
-    if (tag == 'ul' || tag == 'ol') {
-      _flush();
-      final savedOrdered = _listOrdered;
-      final savedDepth = _listDepth;
-      final wasInList = _listDepth > 1;
-      _listOrdered = tag == 'ol';
-      if (!wasInList) _listDepth = 1;
-      for (final child in el.nodes) {
-        _walk(child, style);
-      }
-      _flush();
-      _listOrdered = savedOrdered;
-      _listDepth = savedDepth;
-      return;
-    }
-    if (tag == 'li') {
-      final ordered = _listOrdered;
-      final level = _listDepth;
-      _listDepth = level + 1;
-      _isolatedBlock(
-        kind: BlockKind.listItem,
-        level: level,
-        ordered: ordered,
-        walkChildren: () {
-          for (final child in el.nodes) {
-            _walk(child, style);
-          }
-        },
-      );
-      _listDepth = level;
-      return;
-    }
-    // 表格：单元格按段落处理
-    if (const {'table', 'thead', 'tbody', 'tfoot', 'tr', 'dl'}.contains(tag)) {
-      _flush();
-      for (final child in el.nodes) {
-        _walk(child, style);
-      }
-      return;
-    }
-    if (tag == 'td' || tag == 'th') {
-      _isolatedBlock(
-        kind: BlockKind.paragraph,
-        walkChildren: () {
-          for (final child in el.nodes) {
-            _walk(child, style);
-          }
-        },
-      );
-      return;
-    }
-    // 块级容器
-    if (const {
-      'div',
-      'section',
-      'article',
-      'main',
-      'aside',
-      'header',
-      'footer',
-      'nav',
-      'figure',
-      'center',
-      'body',
-      'html',
-      'details',
-      'summary',
-      'hgroup',
-    }.contains(tag)) {
-      _flush();
-      for (final child in el.nodes) {
-        _walk(child, style);
-      }
-      _flush();
-      return;
-    }
-
-    // 链接：记录目标文档路径与片段，解析成章节后统一换算成章节索引 + 偏移
-    if (tag == 'a') {
-      final href = el.attributes['href'];
-      final target = href == null ? null : linkResolver(href);
-      final nextStyle = style.withLink(target?.path, target?.fragment);
-      for (final child in el.nodes) {
-        _walk(child, nextStyle);
-      }
-      return;
-    }
-
-    // 行内标签
-    var nextStyle = style;
-    var name = tag;
-    if (const {'b', 'strong'}.contains(name)) {
-      nextStyle = style.copyWith(bold: true);
-    } else if (const {'i', 'em', 'cite', 'var', 'dfn'}.contains(name)) {
-      nextStyle = style.copyWith(italic: true);
-    } else if (name == 'span' || name == 'font' || const {'small', 'big', 'sub', 'sup', 'mark', 'code', 'kbd', 'samp', 'u', 's', 'del', 'ins', 'q', 'abbr'}.contains(name)) {
-      final inlineStyle = (el.attributes['style'] ?? '').toLowerCase();
-      if (inlineStyle.contains('font-weight') &&
-          (inlineStyle.contains('bold') || RegExp(r'font-weight\s*:\s*[6-9]00').hasMatch(inlineStyle))) {
-        nextStyle = nextStyle.copyWith(bold: true);
-      }
-      if (inlineStyle.contains('font-style') && inlineStyle.contains('italic')) {
-        nextStyle = nextStyle.copyWith(italic: true);
-      }
-    } else if (name == 'math') {
-      // 公式保底：保留文本内容
-    }
-    for (final child in el.nodes) {
-      _walk(child, nextStyle);
-    }
-  }
-
-  void _markAnchor(String id) {
-    final hasText = _runs.any((r) => !r.isImage && (r.text ?? '').trim().isNotEmpty);
-    if (hasText) {
-      _flush();
-    }
-    anchorPositions.putIfAbsent(id, () => blocks.length);
-  }
-
-  void _isolatedBlock({
-    required BlockKind kind,
-    int level = 1,
-    bool ordered = false,
-    bool firstLineIndent = false,
-    required void Function() walkChildren,
-  }) {
-    _flush();
-    final savedRuns = _runs;
-    final savedSpace = _pendingSpace;
-    final savedHard = _pendingHardSpace;
-    final savedNewline = _pendingHasNewline;
-    _runs = [];
-    _pendingSpace = false;
-    _pendingHardSpace = false;
-    _pendingHasNewline = false;
-    walkChildren();
-    _flush(
-      kind: kind,
-      level: level,
-      ordered: ordered,
-      firstLineIndent: firstLineIndent,
-    );
-    _runs = savedRuns;
-    _pendingSpace = savedSpace;
-    _pendingHardSpace = savedHard;
-    _pendingHasNewline = savedNewline;
-  }
-
-  void _handleImage(dom.Element el) {
-    final src = _findImageSrc(el);
-    if (src == null || src.trim().isEmpty) return;
-    final name = imageResolver(src);
-    if (name == null) return;
-    _flush();
-    int? width;
-    int? height;
-    final rawW = el.attributes['width'];
-    final rawH = el.attributes['height'];
-    if (rawW != null && rawH != null) {
-      width = int.tryParse(rawW.replaceAll(RegExp(r'[^0-9]'), ''));
-      height = int.tryParse(rawH.replaceAll(RegExp(r'[^0-9]'), ''));
-      if (width == 0 || height == 0) {
-        width = null;
-        height = null;
-      }
-    }
-    blocks.add(ContentBlock(
-      kind: BlockKind.image,
-      runs: [InlineRun.image(name, imageWidth: width, imageHeight: height)],
-    ));
-  }
-
-  String? _findImageSrc(dom.Element el) {
-    final attrs = el.attributes;
-    for (final key in const ['src', 'href', 'xlink:href']) {
-      final v = attrs[key];
-      if (v != null && v.trim().isNotEmpty) return v.trim();
-    }
-    for (final entry in attrs.entries) {
-      final k = entry.key.toString().toLowerCase();
-      if (k == 'href' || k.endsWith(':href') || k == 'src') {
-        if (entry.value.trim().isNotEmpty) return entry.value.trim();
-      }
-    }
-    return null;
-  }
-
-  void _appendLineBreak() {
-    _pendingSpace = false;
-    _pendingHardSpace = false;
-    _pendingHasNewline = false;
-    _runs.add(const InlineRun.text('\n'));
-  }
-
-  void _appendText(String raw, _InlineStyle style) {
-    if (raw.isEmpty) return;
-    final text = raw.replaceAll('\u00A0', ' ').replaceAll('\u200B', '');
-    if (_preserveSpace) {
-      _appendRunText(text, style);
-      return;
-    }
-    final buffer = StringBuffer();
-    for (final rune in text.runes) {
-      final ch = String.fromCharCode(rune);
-      final isSpace = rune == 0x20 || rune == 0x09 || rune == 0x0A || rune == 0x0D || rune == 0x0C;
-      if (isSpace) {
-        if (!_pendingSpace) {
-          _pendingSpace = true;
-          _pendingHardSpace = false;
-          _pendingHasNewline = false;
-        }
-        if (rune == 0x0A || rune == 0x0D) {
-          _pendingHasNewline = true;
-        } else if (rune == 0x20) {
-          // 源文件里没有换行的单个空格视为有意义的空格（例如标题「第一章 初见」）；
-          // 换行后的缩进空白视为排版换行，不插入空格。
-          if (!_pendingHasNewline) _pendingHardSpace = true;
-        }
-        continue;
-      }
-      if (_pendingSpace) {
-        if (!_needsSpaceBefore(rune, buffer)) {
-          _pendingSpace = false;
-        } else {
-          buffer.write(' ');
-          _pendingSpace = false;
-        }
-        _pendingHardSpace = false;
-        _pendingHasNewline = false;
-      }
-      buffer.write(ch);
-    }
-    if (buffer.isNotEmpty) _appendRunText(buffer.toString(), style);
-  }
-
-  bool _needsSpaceBefore(int nextRune, StringBuffer buffer) {
-    if (buffer.isEmpty && _runs.isEmpty) return false;
-    String? prevText;
-    if (buffer.isNotEmpty) {
-      prevText = buffer.toString();
-    } else {
-      for (var i = _runs.length - 1; i >= 0; i--) {
-        final r = _runs[i];
-        if (!r.isImage && (r.text ?? '').isNotEmpty) {
-          prevText = r.text;
-          break;
-        }
-        if (r.isImage) return false;
-      }
-    }
-    if (prevText == null) return false;
-    final lastRune = prevText.runes.isEmpty ? 0 : prevText.runes.last;
-    if (lastRune == 0x0A) return false;
-    if (_isCjkRune(lastRune) || _isCjkRune(nextRune)) return _pendingHardSpace;
-    return true;
-  }
-
-  static bool _isCjkRune(int rune) {
-    return (rune >= 0x4E00 && rune <= 0x9FFF) ||
-        (rune >= 0x3400 && rune <= 0x4DBF) ||
-        (rune >= 0x20000 && rune <= 0x2FA1F) ||
-        (rune >= 0x3000 && rune <= 0x303F) ||
-        (rune >= 0xFF00 && rune <= 0xFFEF) ||
-        (rune >= 0x3040 && rune <= 0x30FF) ||
-        (rune >= 0xAC00 && rune <= 0xD7AF);
-  }
-
-  void _appendRunText(String text, _InlineStyle style) {
-    if (text.isEmpty) return;
-    if (_runs.isNotEmpty) {
-      final last = _runs.last;
-      if (!last.isImage &&
-          last.bold == style.bold &&
-          last.italic == style.italic &&
-          last.linkPath == style.linkPath &&
-          last.linkFragment == style.linkFragment) {
-        _runs[_runs.length - 1] = InlineRun.text(
-          '${last.text ?? ''}$text',
-          bold: style.bold,
-          italic: style.italic,
-          linkPath: style.linkPath,
-          linkFragment: style.linkFragment,
-        );
-        return;
-      }
-    }
-    _runs.add(InlineRun.text(
-      text,
-      bold: style.bold,
-      italic: style.italic,
-      linkPath: style.linkPath,
-      linkFragment: style.linkFragment,
-    ));
-  }
-
-  void _flush({
-    BlockKind? kind,
-    int level = 1,
-    bool ordered = false,
-    bool firstLineIndent = false,
-  }) {
-    if (_runs.isEmpty) {
-      _pendingSpace = false;
-      _pendingHardSpace = false;
-      _pendingHasNewline = false;
-      return;
-    }
-    final cleaned = <InlineRun>[];
-    for (final run in _runs) {
-      if (run.isImage) {
-        cleaned.add(run);
-      } else {
-        final t = run.text ?? '';
-        if (t.isNotEmpty) {
-          cleaned.add(InlineRun.text(
-            t,
-            bold: run.bold,
-            italic: run.italic,
-            linkPath: run.linkPath,
-            linkFragment: run.linkFragment,
-            linkChapter: run.linkChapter,
-            linkOffset: run.linkOffset,
-          ));
-        }
-      }
-    }
-    if (cleaned.isEmpty) {
-      _runs = [];
-      _pendingSpace = false;
-      _pendingHardSpace = false;
-      _pendingHasNewline = false;
-      return;
-    }
-    // 去掉开头/结尾的空白（保留图片的位置关系）
-    if (!cleaned.first.isImage) {
-      cleaned[0] = InlineRun.text(
-        (cleaned[0].text ?? '').replaceFirst(RegExp(r'^[ \t\n\r]+'), ''),
-        bold: cleaned[0].bold,
-        italic: cleaned[0].italic,
-        linkPath: cleaned[0].linkPath,
-        linkFragment: cleaned[0].linkFragment,
-        linkChapter: cleaned[0].linkChapter,
-        linkOffset: cleaned[0].linkOffset,
-      );
-    }
-    if (!cleaned.last.isImage) {
-      cleaned[cleaned.length - 1] = InlineRun.text(
-        (cleaned.last.text ?? '').replaceFirst(RegExp(r'[ \t\n\r]+$'), ''),
-        bold: cleaned.last.bold,
-        italic: cleaned.last.italic,
-        linkPath: cleaned.last.linkPath,
-        linkFragment: cleaned.last.linkFragment,
-        linkChapter: cleaned.last.linkChapter,
-        linkOffset: cleaned.last.linkOffset,
-      );
-    }
-    final finalRuns = cleaned.where((r) => r.isImage || (r.text ?? '').isNotEmpty).toList();
-    if (finalRuns.isNotEmpty) {
-      final resolvedKind = (kind == null || kind == BlockKind.paragraph) && _forcedKind != null
-          ? _forcedKind!
-          : (kind ?? BlockKind.paragraph);
-      blocks.add(ContentBlock(
-        kind: resolvedKind,
-        runs: finalRuns,
-        level: level,
-        ordered: ordered,
-        firstLineIndent: firstLineIndent,
-      ));
-    }
-    _runs = [];
-    _pendingSpace = false;
-    _pendingHardSpace = false;
-    _pendingHasNewline = false;
-  }
-}

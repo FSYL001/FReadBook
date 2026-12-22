@@ -1,6 +1,6 @@
 # 交接说明（HANDOVER）
 
-> 项目：Fread（风月），内部名 `novelreader` / `FreadBook`
+> 项目：Fread（代码包名 `fread`；Android 包名 `com.example.fread`；仓库目录名仍为 `FreadBook`）
 > 版本：1.0.0+1
 > 作者：风神翼龙 / FSYL001 / 纯白蒲公英
 > 官网：`fread.fsyl001.sbs`　作者博客：`link.fsyl001.sbs`
@@ -16,30 +16,39 @@
 | 核心功能（导入、书架、阅读、设置、数据备份） | 已完成并提交源码 |
 | Windows Release | 已构建，并在真实 Windows 桌面上做过界面实测（见第 7 节） |
 | Android Release APK | 已构建通过；**没有可用的真机/模拟器，未做实机运行验证** |
-| 自动化测试 | `flutter test` 共 **50 个通过**（34 个单元测试 + 16 个界面流程 widget 测试） |
+| 自动化测试 | `flutter test` 共 **67 个通过**（最终数量以实际运行为准） |
 | 静态分析 | `flutter analyze`：`No issues found!` |
 | Git | 已初始化并分阶段提交（`git log` 查看） |
 | 书源 / 云同步 / TTS | 仅占位或数据结构预留，本期未实现 |
 
 ### 交付产物（仅存放在本机 `dist/`，未纳入 Git）
 
-- Windows 文件夹：`dist\NovelReader-Windows-x64\`，入口 `NovelReader.exe`
-- Windows 压缩包：`dist\NovelReader-Windows-x64.zip`
-- Android 安装包：`dist\NovelReader-v1.0.0-android.apk`
+- Windows 文件夹：`dist\Fread-Windows-x64\`，入口 `Fread.exe`
+- Windows 压缩包：`dist\Fread-Windows-x64.zip`
+- Android 安装包：`dist\Fread-v1.0.0-android.apk`
 
 > `dist/` 已写入 `.gitignore`；`build/` 也不入库，重新编译即可得到。
 > 最终产物以当前源码重新构建后复制生成。
 
-### 本轮新增与修复（2026-12-22）
+### 最新一轮新增与修复（2026-12-22，EPUB 标准与品牌统一）
+
+- **软件改名**：所有 Dart 导入从 `package:novelreader` 改为 `package:fread`；`pubspec.yaml` 包名、Windows 工程/可执行文件/窗口标题、Android namespace/package/MainActivity 路径、备份格式标记、环境变量优先名等同步改为 Fread/fread；旧环境变量 `FREADBOOK_DATA_DIR`、旧备份标记 `freadbook-backup` 与 Windows 数据目录 `%APPDATA%\NovelReader\FreadBook` 保持兼容，确保旧数据不丢。
+- **EPUB 标准适配**：新增 `lib/core/epub/epub_css.dart`（CSS 解析、选择器、层叠、单位/颜色、@import/@media、盒子/文字样式）、`epub_html_reader.dart`（XHTML/HTML5 → ContentBlock，支持语义块、表格、ruby、SVG 图片/文字、外部链接、行内/块级 CSS 盒子）、`epub_cfi.dart`（CFI 解析/生成/范围/断言/转义与阅读位置双向定位）；解析器接入 CSS 资源、UTF-16 BOM、SVG 图片/矢量封面、manifest fallback、非线性 spine 项和 CFI 来源路径；正文渲染支持 CSS 颜色/背景/按边绘制的边框/圆角/内边距/对齐、`list-style:none` 与外部链接点击；通过 `flutter_svg` 渲染 SVG 详情图/封面；`BookContent.parserVersion` 升级到 3。阅读进度额外保存 EPUBCFI（并写入备份），打开 EPUB 时优先用 CFI 定位，失效时回退章节 + 偏移。
+- **段评图标**：右侧评论数量改为圆形/椭圆形气泡（数字居中，带小尾巴；`StadiumBorder` 自绘），不再是圆角矩形。
+- **排版设置新增入口**：排版设置下方新增「AI拆分 / 角色管理 / 朗读引擎」；AI拆分可进入设置栏，默认关闭且开关不可打开，API Key、角色管理、朗读引擎均灰色不可用。
+- **书架多选返回**：多选状态下系统返回键 / ESC 仅退出多选，不离开书架；全局 ESC 统一走 `Navigator.maybePop()`，让书架 `PopScope` 收到返回事件。
+- **测试新增**：CSS 层叠/选择器/盒子、HTML 语义/外部链接、CFI 解析/范围/定位、EPUB CFI 来源往返、AI 设置栏、书架多选返回/ESC 等。
+
+### 此前一轮新增与修复（2026-12-22）
 
 - **选字菜单修复**：不再返回没有定位的自定义 Material（之前会被 Overlay 拉成整屏白色，也就是阅读时“白色块/复制时全屏变白”的原因）；改用 `TextSelectionToolbar` 的水平圆角胶囊工具栏，按钮为「复制 / 分享 / 笔记 / 段评」。
 - **段评**：选中文字后在菜单点「段评」，弹出「写段评」对话框；保存后进入 `Book.paragraphComments`，在阅读页菜单「书签」面板新增的「段评」标签里查看、跳转、删除；备份导出/合并且包含段评（按 id 去重）。
 - **EPUB 书内链接**：解析 `<a href>`，把书内文档路径 + 片段锚点换算成「章节索引 + 章内字符偏移」；书内自带目录页的条目可以直接点击跳章，`#anchor` 会定位到锚点。解析结果写入 `InlineRun.linkChapter/linkOffset`。
-- **旧 EPUB 内容自动升级**：`BookContent.parserVersion`（当前 2）。打开旧缓存时会用原始 EPUB 重新解析；只有章节数量和标题序列一致才替换，保证阅读进度不错位（已用真实书库副本验证通过）。升级后书内目录链接、分卷信息生效。
+- **旧 EPUB 内容自动升级**：`BookContent.parserVersion`（当前 3）。打开旧缓存时会用原始 EPUB 重新解析；只有章节数量和标题序列一致才替换，保证阅读进度不错位（已用真实书库副本验证通过）。升级后书内目录链接、分卷信息、CSS 与 CFI 来源路径生效。
 - **章节末尾连续阅读**：滚动模式在章节末尾显示「继续下滑进入下一章」，继续滚动（鼠标滚轮/触控板/手指上滑）会直接进入下一章，不再需要点按钮；分页模式原本在最后一页继续翻页就会进入下一章。短章节用滚轮也能直接续读。
 - **书架分组文件夹**：「全部」视图里，每个自定义分组以一个文件夹卡片占用一本书的网格位置，封面用组内前 4 本书的封面按 2×2 排布；点击文件夹进入该分组的书籍列表页（`GroupShelfPage`）。分组筛选标签文字显式居中。
 - **设定页个人资料**：资料卡放大（头像 88、加高内边距），右上角新增「⋮」菜单 →「编辑资料」，可编辑昵称与个人简介；新增默认简介「在文字里，遇见更大的世界。」；删除「点击头像可更换」提示（头像仍可点击更换）。
-- **品牌信息**：应用名 **Fread** / 中文名 **风月**；Windows 窗口标题「Fread · 风月」、Android 启动器显示「Fread」、书架标题栏显示「Fread · 风月」；关于页展示 Fread/风月、作者（风神翼龙 / FSYL001 / 纯白蒲公英）、官网 `fread.fsyl001.sbs`、作者博客 `link.fsyl001.sbs`（点击用系统浏览器打开；失败自动复制地址），并支持打开字体许可弹窗。
+- **品牌信息**：应用名统一为 **Fread**（代码包名 `fread`）；Windows 窗口标题「Fread」、可执行文件 `Fread.exe`、Android 启动器显示「Fread」、书架标题栏显示「Fread」；关于页展示 Fread、作者（风神翼龙 / FSYL001 / 纯白蒲公英）、官网 `fread.fsyl001.sbs`、作者博客 `link.fsyl001.sbs`（点击用系统浏览器打开；失败自动复制地址），并支持打开字体许可弹窗。
 - **数据目录保持兼容**：Windows 数据目录仍固定为 `%APPDATA%\NovelReader\FreadBook`，不随 exe 元数据中的名称变化而迁移。
 
 #### 追加修复（同轮，针对 Win/手机复测反馈）
@@ -101,7 +110,7 @@
 - [x] 存储信息页（数据根目录、可复制路径、各类数据占用、自动备份说明）。
 - [x] 语言（仅简体中文）。
 - [x] 数据管理：导出 JSON、导入 JSON、恢复上次自动备份、清空全部数据（两次确认；清空前自动备份且保留自动备份）。
-- [x] 关于页（Fread · 风月品牌信息、作者、官网与作者博客链接、版本信息、开源字体许可弹窗）。
+- [x] 关于页（Fread 品牌信息、作者、官网与作者博客链接、版本信息、开源字体许可弹窗）。
 - [x] 阅读页「深色/浅色」同步切换整个应用主题，深色主背景使用 `#262626`。
 - [x] 云同步占位页（说明不联网，引导用数据管理迁移）。
 - [x] 书源占位页。
@@ -116,10 +125,10 @@
 ### 资源与工程
 - [x] 内置字体与许可：`NotoSerifSC`、`NotoSansSC`、`LXGWWenKai`、`Literata`、`Inter`（SIL OFL 1.1），`assets/fonts/licenses/`。
 - [x] 应用图标：`assets/icon/app_icon.png`；Android mipmap 与 Windows `windows/runner/resources/app_icon.ico` 已替换（`tool/gen_icons.py` 生成）。
-- [x] Windows 窗口标题「Fread · 风月」；资源信息：ProductName「Fread 风月」、FileDescription「Fread 风月 - 本地小说阅读器」、OriginalFilename `NovelReader.exe`。
-- [x] Android 应用名「Fread」（中文名“风月”展示在应用内与关于页），minSdk 26。
+- [x] Windows 窗口标题「Fread」；资源信息：ProductName「Fread」、FileDescription「Fread - 本地 TXT / EPUB 阅读器」、OriginalFilename `Fread.exe`。
+- [x] Android 应用名「Fread」、包名 `com.example.fread`，minSdk 26。
 - [x] 品牌与链接：作者「风神翼龙 / FSYL001 / 纯白蒲公英」，官网 `fread.fsyl001.sbs`，作者博客 `link.fsyl001.sbs`；关于页可点击打开（新增 `url_launcher` 依赖）。
-- [x] `main.dart` 支持开发/测试用环境变量 `FREADBOOK_DATA_DIR` 覆盖数据目录。
+- [x] `main.dart` 支持开发/测试用环境变量 `FREAD_DATA_DIR` 覆盖数据目录（兼容旧名 `FREADBOOK_DATA_DIR`）。
 - [x] 文档与示例：`README.md`、本文件、`samples/` 三本示例。
 
 ---
@@ -143,7 +152,7 @@
 - 已预留：
   - `lib/models/tts_models.dart`：`TtsEngineKind`、`TtsPlaybackState`、`TtsVoice`、`TtsSynthesisConfig`、`SpeechSentence`、`ChapterSpeechScript`（句子偏移、说话人、音色映射、`speakerVoiceMap`）。
   - `lib/services/tts/tts_provider.dart`：`TtsProvider` 抽象、`TtsPlaybackEvent`、`OnlineTtsProvider`/`LocalTtsProvider` 扩展点、`TtsController` 骨架（含 `attachProvider`、`setConfig`、`loadScript`）。
-  - 界面尚无朗读入口，阅读页未显示“正在朗读”状态。
+  - 阅读设置→排版设置下方已有「朗读引擎」灰色占位入口（不可点击）；尚无实际朗读/正在朗读状态。
 - 接入步骤建议：
   1. 实现具体 `TtsProvider`：
      - **本地**：Android 用系统 `TextToSpeech`（如 `flutter_tts`）；Windows 可用 SAPI/OneCore（或自带离线引擎，注意语音包许可）。
@@ -170,10 +179,10 @@
 | 平台 | 位置 |
 | --- | --- |
 | Windows | `%APPDATA%\NovelReader\FreadBook`（在 `AppServices._defaultDataRoot()` 中**显式固定**，不随 exe 资源信息变化） |
-| Android | `getApplicationSupportDirectory()`，即应用私有目录（包名 `com.example.novelreader`） |
-| 测试/开发 | 环境变量 `FREADBOOK_DATA_DIR` 可覆盖根目录（`lib/main.dart`） |
+| Android | `getApplicationSupportDirectory()`，即应用私有目录（包名 `com.example.fread`） |
+| 测试/开发 | 环境变量 `FREAD_DATA_DIR` 可覆盖根目录（`lib/main.dart`，兼容旧名 `FREADBOOK_DATA_DIR`） |
 
-> 早期版本 Windows 的数据目录由 exe 资源的 CompanyName/ProductName 决定为 `%APPDATA%\NovelReader\FreadBook`。现在显示名改为「阅读」、ProductName 也改了，但代码已固定同一路径，**不要改动 `_defaultDataRoot()` 的 Windows 分支**，否则用户已有数据会“消失”（文件仍在磁盘，但应用看不到）。
+> Windows 数据目录仍固定为 `%APPDATA%\NovelReader\FreadBook`：路径里的旧名称是历史兼容路径，显示名已统一改为 Fread，但代码刻意固定同一路径，**不要改动 `_defaultDataRoot()` 的 Windows 分支**，否则用户已有数据会“消失”（文件仍在磁盘，但应用看不到）。
 
 ### 4.2 目录内容
 
@@ -200,13 +209,16 @@
 
 ```
 lib/
-├─ main.dart                 入口：bootstrap 服务，读取 FREADBOOK_DATA_DIR
+├─ main.dart                 入口：bootstrap 服务，读取 FREAD_DATA_DIR（兼容 FREADBOOK_DATA_DIR）
 ├─ app.dart                  MaterialApp、主题、Provider、全局 ESC 快捷键
 ├─ core/
 │  ├─ app_config.dart        应用名、版本、支持的扩展名、备份版本、窗口默认尺寸等
 │  ├─ design.dart            颜色/字体/圆角/间距 tokens 与明暗主题构建
 │  ├─ parsers/txt_parser.dart   TXT 编码检测与章节/分卷解析
 │  ├─ parsers/epub_parser.dart  ZIP/OPF/NAV/NCX 解析、嵌套目录、富文本与图片
+│  ├─ epub/epub_css.dart       CSS 解析、选择器匹配与层叠
+│  ├─ epub/epub_html_reader.dart  XHTML/HTML5 → ContentBlock（CSS 盒子、链接、语义元素）
+│  ├─ epub/epub_cfi.dart       EPUBCFI 解析/生成与阅读位置双向定位
 │  ├─ reader/reader_typography.dart  阅读排版样式
 │  ├─ reader/paginator.dart  分页测量（PagedPage，样式与渲染共用）
 │  ├─ reader/book_search.dart  章节全文搜索
@@ -254,7 +266,7 @@ lib/
 10. **图标**：界面只使用 Material Icons（无 Emoji 图标）；如需改图标，修改 `assets/icon/app_icon.png` 后运行 `tool/gen_icons.py`（需要 Pillow）重新生成 Android mipmap 和 Windows `app_icon.ico`。
 11. **示例文件**：修改示例生成逻辑后执行 `dart run tool/gen_samples.dart` 重新生成 `samples/`。
 12. **选字与段评**：正文用 `SelectionArea` 包住 `Text.rich`（`Text` 可被 `SelectionArea` 选中），不要再改回每段独立的 `SelectableText`；选字菜单由 `SelectionArea.contextMenuBuilder` 返回 `TextSelectionToolbar`，不要返回裸 `Material`（会被 Overlay 拉满整屏）。菜单按钮必须使用弹出时捕获的 `_selectionText`，因为点击工具栏时原选区可能已折叠。`_singleBlockForSelection()` 决定是否显示段评；跨段选区不得显示段评。段评图标依赖 build 中对 `paragraphComments.length` 的 `context.select` 订阅，改动数据结构时保持该订阅以刷新数量。
-13. **EPUB 书内链接**：`InlineRun.linkChapter/linkOffset` 是解析后的链接；解析阶段临时字段 `linkPath/linkFragment` 不持久化。`BookContent.parserVersion` 当前为 2，`LibraryService.loadContent()` 会自动升级旧 EPUB 内容（章节数量和标题完全一致才替换，进度不丢）。
+13. **EPUB 书内链接**：`InlineRun.linkChapter/linkOffset` 是解析后的链接，`linkHref` 是外部链接；解析阶段临时字段 `linkPath/linkFragment` 不持久化；`sourceCfi/sourceOffset` 记录 DOM 来源以支持 CFI 定位。`BookContent.parserVersion` 当前为 3，`LibraryService.loadContent()` 会自动升级旧 EPUB 内容（章节数量和标题完全一致才替换，进度不丢）。
 14. **章节首尾自动续读**：滚动模式用 `_onPointerSignal`（滚轮）与 `OverscrollNotification`（拖动）触发，`_requestNextChapterFromScroll()`/`_requestPrevChapterFromScroll()` 使用 microtask 切章；不要改回 `addPostFrameCallback`（它不会主动请求帧，空闲时可能不执行）。分页模式的滚轮/滑动跨章由 `_turnPage` 负责，`_pagedWheelAccum` 有 24px 阈值与 180ms 节流。
 15. **阅读页输入按键**：`_onPointerDown` 只接受主按键（`(e.buttons & kPrimaryButton) != 0`）；右键/中键必须留给文字选择（选区菜单，桌面端右键呼出）。若去掉这个过滤，右键会在打开选区菜单的同时触发阅读页点击/翻页/阅读菜单，可能重现框架 `_elements.contains(element)` 断言和 Release 灰色 ErrorWidget 块。
 16. **深色色号**：深色主背景统一为 `#262626`（`ReaderSettings.darkBackgroundColor`）；旧 `#1E1E1E` 在 `ReaderSettings.fromJson` 中自动迁移。`SettingsService.toggleReaderDark()` 同时切换阅读背景与整个 App 的 `themeMode`，不要再只改阅读背景。
@@ -266,12 +278,13 @@ lib/
 ### 7.1 自动化测试（最终结果）
 
 - `flutter analyze`：`No issues found!`
-- `flutter test`：**50 个全部通过**
+- `flutter test`：**67 个全部通过**
   - `test/txt_parser_test.dart`：编码检测、章节/分卷、无章节兜底
-  - `test/epub_parser_test.dart`：目录/嵌套/锚点/图片/无目录智能切分/空白处理
+  - `test/epub_parser_test.dart`：目录/嵌套/锚点/图片/无目录智能切分/空白处理、SVG 封面与插图
   - `test/backup_test.dart`：导出导入、匹配恢复、待恢复、自动备份等
   - `test/paginator_test.dart`：分页测量与文本完整性
   - `test/book_search_test.dart`：搜索结果与偏移
+  - `test/epub_standards_test.dart`（14 个）：CSS 选择器/层叠/@import/颜色、盒子与行内样式、单边/多边边框、list-style:none、HTML 语义/外部链接、CFI 解析/范围/转义/侧偏/阅读位置双向定位
   - `test/app_flow_test.dart`（9 个界面流程测试）：
     1. 书架 → 打开书 → 菜单出现 → 5 秒自动隐藏 → 返回一次提示“再按 2 次返回书架” → 2 秒内共 3 次返回书架
     2. 分页模式：无动画/平移翻页后进度偏移增加；切回滚动模式正常
@@ -290,8 +303,8 @@ lib/
     5. 有段评的段落显示评论气泡和数量，点开可查看并继续评论
     6. 阅读页深色/浅色切换整个应用主题，深色使用 #262626
     7. 设定页资料卡编辑昵称与个人简介
-  - `test/shelf_folder_test.dart`（1 个）：全部书架分组显示为文件夹卡片、空组无占位封面、文件夹图标在右上角、筛选标签文字居中、点击进入分组
-- 测试数量说明：第一版为 38 个（33 个单元测试 + 5 个界面流程测试）；第一轮新增 6 个后为 44 个；针对 Win/手机复测再新增 6 个（跨段选择、评论气泡、主题切换、分页跨章来回、多页跨章、滚动跨章上翻）后总数为 50 个。
+  - `test/shelf_folder_test.dart`（2 个）：全部书架分组显示为文件夹卡片、空组无占位封面、文件夹图标在右上角、筛选标签文字居中、点击进入分组；书架多选状态下返回键/ESC 只退出多选
+- 测试数量说明：第一版为 38 个；上一轮为 50 个；本轮新增 EPUB 标准/CFI（14 个）、SVG 解析（1 个）、阅读页 CFI 定位（1 个）与书架多选返回（1 个），共 **67 个**。AI 设置栏的断言并入现有设置面板流程测试。
 
 ### 7.2 Windows 实机验证（真实 Release）
 
@@ -304,7 +317,7 @@ lib/
 - 阅读时长累计与退出后进度落盘（`library.json` 中章节、偏移、进度、秒数更新）。
 - 实机验证期间修复：章节跳转顶部裁切（PageStorage 隔离）；目录面板高度收缩；自定义背景保存时 Snackbar 遮挡色位（改为内联提示并限制取色方块宽度）。
 - 本轮（2026-12-22）新增功能：选字菜单改为小圆角工具栏、段评、EPUB 书内链接、旧 EPUB 自动升级、章节末尾自动续读、分组文件夹、资料卡编辑与品牌信息；追加修复覆盖跨段选择、段评规则与气泡、全局深/浅切换（#262626）、空分组封面与文件夹图标位置、分页双向无缝跨章。
-- 追加调试（Windows Debug + 真实书库副本，`FREADBOOK_DATA_DIR` 指向副本）：复现旧版在选字/右键/阅读菜单叠加时出现的框架断言与 ErrorWidget 灰块；切换为 `SelectionArea` 并忽略非主按键后反复执行选区、右键、菜单切换，未再出现异常。自动化测试覆盖到 50 个，最终 Release 重新构建后打开窗口供验收。
+- 追加调试（Windows Debug + 真实书库副本，`FREAD_DATA_DIR` 指向副本）：复现旧版在选字/右键/阅读菜单叠加时出现的框架断言与 ErrorWidget 灰块；切换为 `SelectionArea` 并忽略非主按键后反复执行选区、右键、菜单切换，未再出现异常。本轮重新构建 Release 并验证真实书库中的 EPUB CSS 标签与链接；自动化测试覆盖到 67 个。
 
 **受限于共享桌面环境，未做完整实机点击的部分**（代码完成，由 widget 测试覆盖逻辑）：
 - 无动画/平移分页的动画观感与真实手势；widget 测试验证了翻页后进度前进。
@@ -344,24 +357,24 @@ flutter build apk --release
 ```
 
 产物：
-- `build\windows\x64\runner\Release\`（整个文件夹；入口 `NovelReader.exe`）
+- `build\windows\x64\runner\Release\`（整个文件夹；入口 `Fread.exe`）
 - `build\app\outputs\flutter-apk\app-release.apk`
 
 本次交付打包方式（PowerShell 示例）：
 
 ```powershell
-$dist = 'dist\NovelReader-Windows-x64'
+$dist = 'dist\Fread-Windows-x64'
 Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item 'build\windows\x64\runner\Release' $dist -Recurse
-Compress-Archive -Path $dist -DestinationPath 'dist\NovelReader-Windows-x64.zip' -Force
-Copy-Item 'build\app\outputs\flutter-apk\app-release.apk' 'dist\NovelReader-v1.0.0-android.apk' -Force
+Compress-Archive -Path $dist -DestinationPath 'dist\Fread-Windows-x64.zip' -Force
+Copy-Item 'build\app\outputs\flutter-apk\app-release.apk' 'dist\Fread-v1.0.0-android.apk' -Force
 ```
 
 ### 隔离测试数据目录
 开发/验收时避免动到正式书库：
 ```powershell
-$env:FREADBOOK_DATA_DIR = 'C:\dev\fbtest_data'
-& 'build\windows\x64\runner\Release\NovelReader.exe'
+$env:FREAD_DATA_DIR = 'C:\dev\fbtest_data'
+& 'build\windows\x64\runner\Release\Fread.exe'
 ```
 不设置该变量时使用正式目录 `%APPDATA%\NovelReader\FreadBook`。
 
@@ -372,7 +385,7 @@ $env:FREADBOOK_DATA_DIR = 'C:\dev\fbtest_data'
 1. **Android 未实机验证**：仅构建通过，输入法弹出、系统文件选择器、通知栏/电池、系统返回手势、分享等平台行为未在真机上验证；建议交接后用真机跑一遍核心流程。
 2. **Android 发布签名**：`android/app/build.gradle.kts` 的 release 仍使用 template 的 debug 签名，可安装但不适合上架；正式发布前请生成 keystore 并配置 `signingConfigs.release`。
 3. **分页排版跨平台差异**：分页高度依赖字体度量；同一本书在 Windows/Android 的每页字数可能略有不同。这是按平台字体分别测量的正常结果。
-4. **EPUB 支持边界**：支持无 DRM 的标准 EPUB2/3、嵌套目录/分卷、书内文档与锚点链接（目录页可点击跳转）、图片与基础富文本；忽略 CSS 样式，表格/复杂浮动版式会退化为段落和图片；外部网址链接不响应；不加载远程资源；加密/DRM EPUB 无法打开。
+4. **EPUB 支持边界**：支持无 DRM 的标准 EPUB2/EPUB3、嵌套目录/分卷、书内文档与锚点链接、外部 http/https/mailto/tel 链接、图片/SVG 图片、ruby、表格语义、常用 CSS 选择器/层叠/盒子样式与行内美化，以及 EPUBCFI 解析/生成/定位；复杂布局（flex/grid/float/固定定位）、伪元素生成内容、@font-face、媒体覆盖（SMIL）、脚本、音视频和 DRM 加密内容不支持，会退化为线性文字排版或无法打开（见 README 的 EPUB 支持范围）。
 5. **TXT 编码识别**：按 BOM 与字节启发式判断，罕见编码或混合编码文件可能识别错误；可先转 UTF-8 再导入。
 6. **目录与章节**：文本内容按正则/规则识别卷和章，异常标题格式可能识别不理想；无目录 EPUB 可用“智能识别”兜底；TXT 无章节时按约 3000 字自动分段。
 7. **备份局限**：导出的 JSON 不含书籍正文/封面/头像；恢复阅读设置时不会覆盖头像；自动备份只在本机保留最近 5 份。
@@ -382,7 +395,7 @@ $env:FREADBOOK_DATA_DIR = 'C:\dev\fbtest_data'
 11. **书源 / 云同步 / TTS**：未实现，只有入口占位/数据结构（见第 3 节）。
 12. **无文件关联**：双击 TXT/EPUB 不会自动用本应用打开；请通过书架右上角导入。
 13. **test 中真实 I/O 与 FakeAsync**：后续添加界面测试时注意第 6 节的约定，否则会出现测试挂起（测试框架等待真实 I/O）或 `pumpAndSettle` 超时。
-14. **旧 EPUB 缓存升级**：只有新解析结果的章节数量与标题序列完全一致时才会自动替换；如果旧缓存与当前解析差异较大，会保留旧内容（旧书的书内链接可能仍不可点），需要重新导入该 EPUB 才能获得新能力。
+14. **旧 EPUB 缓存升级**：只有新解析结果的章节数量与标题序列完全一致时才会自动替换；如果旧缓存与当前解析差异较大，会保留旧内容，需要重新导入该 EPUB 才能获得新 CSS/CFI/链接能力。
 15. **段评定位**：段评绑定到章节 + 段落起始字符偏移 + 原文；重新分章或更换文件后，旧段评可能定位偏移；备份文件里只按段评 id 去重合并。
 
 ---
@@ -399,8 +412,8 @@ $env:FREADBOOK_DATA_DIR = 'C:\dev\fbtest_data'
 6. `feat(settings): 实现设定、主题、阅读偏好与数据管理`
 7. `test: 补充解析、备份、分页、搜索与界面流程测试`
 8. `docs: 补充 README、HANDOVER、示例文件与生成脚本`
-9. `feat: 完善 EPUB 书内链接与阅读体验（段评、分组文件夹、Fread 风月品牌）`
-10. `docs: 更新 Fread 风月品牌、功能说明与测试记录`
+9. `feat: 完善 EPUB 书内链接与阅读体验（段评、分组文件夹、Fread 品牌）`
+10. `docs: 更新 Fread 品牌、功能说明与测试记录`
 11. `fix: 修复选字与段评、灰块、全局深浅色和分页跨章连续翻页`
 
 被 Git 忽略的内容：`build/`、`dist/`、`.dart_tool/`、`.idea/`、`*.iml`、`.flutter-plugins-dependencies` 等（见 `.gitignore`）。

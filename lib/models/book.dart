@@ -206,6 +206,9 @@ class Book {
   final int currentChapter;
   final int currentOffset;
 
+  /// EPUB 当前阅读位置的标准 CFI（可选；用于跨阅读系统定位）。
+  final String? currentCfi;
+
   /// 当前章内阅读进度（0~1），用于精确显示整本书进度。
   final double currentChapterProgress;
 
@@ -238,6 +241,7 @@ class Book {
     this.lastReadAt,
     this.currentChapter = 0,
     this.currentOffset = 0,
+    this.currentCfi,
     this.currentChapterProgress = 0,
     this.readingSeconds = 0,
     this.tags = const [],
@@ -299,6 +303,7 @@ class Book {
     Object? lastReadAt = _unset,
     int? currentChapter,
     int? currentOffset,
+    Object? currentCfi = _unset,
     double? currentChapterProgress,
     int? readingSeconds,
     List<String>? tags,
@@ -328,6 +333,8 @@ class Book {
           identical(lastReadAt, _unset) ? this.lastReadAt : lastReadAt as DateTime?,
       currentChapter: currentChapter ?? this.currentChapter,
       currentOffset: currentOffset ?? this.currentOffset,
+      currentCfi:
+          identical(currentCfi, _unset) ? this.currentCfi : currentCfi as String?,
       currentChapterProgress:
           currentChapterProgress ?? this.currentChapterProgress,
       readingSeconds: readingSeconds ?? this.readingSeconds,
@@ -359,6 +366,7 @@ class Book {
         if (lastReadAt != null) 'lastReadAt': lastReadAt!.toIso8601String(),
         'currentChapter': currentChapter,
         'currentOffset': currentOffset,
+        if (currentCfi != null) 'currentCfi': currentCfi,
         'currentChapterProgress': currentChapterProgress,
         'readingSeconds': readingSeconds,
         'tags': tags,
@@ -390,6 +398,7 @@ class Book {
       lastReadAt: _parseDate(json['lastReadAt']),
       currentChapter: (json['currentChapter'] as num?)?.toInt() ?? 0,
       currentOffset: (json['currentOffset'] as num?)?.toInt() ?? 0,
+      currentCfi: json['currentCfi'] as String?,
       currentChapterProgress:
           (json['currentChapterProgress'] as num?)?.toDouble() ?? 0,
       readingSeconds: (json['readingSeconds'] as num?)?.toInt() ?? 0,

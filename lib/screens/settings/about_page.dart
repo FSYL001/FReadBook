@@ -65,7 +65,7 @@ class AboutPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${AppConfig.appNameZh} · ${AppConfig.tagline}',
+                  AppConfig.tagline,
                   style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 4),

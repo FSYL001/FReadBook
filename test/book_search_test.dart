@@ -1,6 +1,6 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:novelreader/core/reader/book_search.dart';
-import 'package:novelreader/models/chapter.dart';
+﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:fread/core/reader/book_search.dart';
+import 'package:fread/models/chapter.dart';
 
 BookContent _content() {
   return BookContent(

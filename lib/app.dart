@@ -73,7 +73,8 @@ class _GlobalEscapeShortcuts extends StatelessWidget {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () {
           final nav = navigatorKey.currentState;
-          if (nav != null && nav.canPop()) {
+          if (nav != null) {
+            // 即使没有可关闭的页面也要走 maybePop，让书架多选等 PopScope 能收到返回事件。
             nav.maybePop();
           }
         },

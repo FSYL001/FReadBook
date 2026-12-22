@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../models/book.dart';
 import '../../services/app_services.dart';
@@ -20,6 +21,15 @@ class BookCover extends StatelessWidget {
     }
     final services = context.read<AppServices>();
     final file = File(services.paths.abs(coverPath));
+    if (coverPath.toLowerCase().endsWith('.svg')) {
+      return SvgPicture.file(
+        file,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (_, __, ___) => DefaultBookCover(book: book),
+      );
+    }
     return Image.file(
       file,
       fit: BoxFit.cover,

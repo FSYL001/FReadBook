@@ -165,7 +165,9 @@ class ReaderPaginator {
       final chunks = _splitIntoChunks(text);
       if (chunks.isEmpty) continue;
       final inset = ReaderTypography.horizontalInset(block, settings);
-      final availW = math.max(40.0, contentWidth - inset * 2);
+      final cssExtra = ReaderTypography.blockHorizontalExtra(block, settings);
+      final availW = math.max(40.0, contentWidth - inset * 2 - cssExtra);
+      final cssVertical = ReaderTypography.blockVerticalExtra(block, settings);
       for (var ci = 0; ci < chunks.length; ci++) {
         final chunk = chunks[ci];
         final isBlockStart = ci == 0;
@@ -178,13 +180,15 @@ class ReaderPaginator {
           textColor: const Color(0xFF000000),
           secondaryColor: const Color(0xFF000000),
           isBlockStart: isBlockStart,
+          blockBackground: block.backgroundColor,
         );
         final tp = TextPainter(
           text: span,
           textDirection: TextDirection.ltr,
           textScaler: TextScaler.noScaling,
+          textAlign: ReaderTypography.textAlignFor(block) ?? TextAlign.start,
         )..layout(maxWidth: availW);
-        var height = tp.height;
+        var height = tp.height + cssVertical;
         tp.dispose();
         if (!height.isFinite || height <= 0) height = settings.fontSize * settings.lineHeight;
         final unit = PageUnit(

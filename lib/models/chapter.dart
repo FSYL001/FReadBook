@@ -34,6 +34,31 @@ class InlineRun {
   final String? linkPath;
   final String? linkFragment;
 
+  /// 外部链接（http/https/mailto 等）；内部链接为空。
+  final String? linkHref;
+
+  /// EPUB CFI 来源路径（不带 epubcfi() 包装、不含字符偏移）。
+  final String? sourceCfi;
+
+  /// 该 run 文本在来源文本节点内的起始 UTF-16 偏移。
+  final int? sourceOffset;
+
+  /// EPUB CSS 行内样式（颜色为 ARGB，尺寸为相对阅读字号的 em 倍数）。
+  final bool underline;
+  final bool strikethrough;
+  final bool overline;
+  final int? color;
+  final int? backgroundColor;
+  final int? borderColor;
+  final double? borderWidth;
+  /// 哪些边有边框：1=上，2=右，4=下，8=左；默认四边。
+  final int borderSides;
+  final double? borderRadius;
+  final double? paddingHorizontal;
+  final double? paddingVertical;
+  final double? fontScale;
+  final String? fontFamily;
+
   const InlineRun({
     this.text,
     this.image,
@@ -45,6 +70,22 @@ class InlineRun {
     this.linkOffset,
     this.linkPath,
     this.linkFragment,
+    this.linkHref,
+    this.sourceCfi,
+    this.sourceOffset,
+    this.underline = false,
+    this.strikethrough = false,
+    this.overline = false,
+    this.color,
+    this.backgroundColor,
+    this.borderColor,
+    this.borderWidth,
+    this.borderSides = 15,
+    this.borderRadius,
+    this.paddingHorizontal,
+    this.paddingVertical,
+    this.fontScale,
+    this.fontFamily,
   });
 
   const InlineRun.text(
@@ -55,6 +96,22 @@ class InlineRun {
     this.linkOffset,
     this.linkPath,
     this.linkFragment,
+    this.linkHref,
+    this.sourceCfi,
+    this.sourceOffset,
+    this.underline = false,
+    this.strikethrough = false,
+    this.overline = false,
+    this.color,
+    this.backgroundColor,
+    this.borderColor,
+    this.borderWidth,
+    this.borderSides = 15,
+    this.borderRadius,
+    this.paddingHorizontal,
+    this.paddingVertical,
+    this.fontScale,
+    this.fontFamily,
   })
       : image = null,
         imageWidth = null,
@@ -67,10 +124,29 @@ class InlineRun {
         linkChapter = null,
         linkOffset = null,
         linkPath = null,
-        linkFragment = null;
+        linkFragment = null,
+        linkHref = null,
+        sourceCfi = null,
+        sourceOffset = null,
+        underline = false,
+        strikethrough = false,
+        overline = false,
+        color = null,
+        backgroundColor = null,
+        borderColor = null,
+        borderWidth = null,
+        borderSides = 15,
+        borderRadius = null,
+        paddingHorizontal = null,
+        paddingVertical = null,
+        fontScale = null,
+        fontFamily = null;
 
   bool get isImage => image != null;
-  bool get isLink => linkChapter != null;
+  bool get isLink => linkChapter != null || (linkHref != null && linkHref!.isNotEmpty);
+
+  bool get hasBoxDecoration =>
+      backgroundColor != null || (borderColor != null && (borderWidth ?? 0) > 0);
 
   String get plainText => text ?? '';
 
@@ -85,6 +161,22 @@ class InlineRun {
     int? linkOffset,
     String? linkPath,
     String? linkFragment,
+    String? linkHref,
+    String? sourceCfi,
+    int? sourceOffset,
+    bool? underline,
+    bool? strikethrough,
+    bool? overline,
+    int? color,
+    int? backgroundColor,
+    int? borderColor,
+    double? borderWidth,
+    int? borderSides,
+    double? borderRadius,
+    double? paddingHorizontal,
+    double? paddingVertical,
+    double? fontScale,
+    String? fontFamily,
   }) {
     return InlineRun(
       text: text ?? this.text,
@@ -97,6 +189,22 @@ class InlineRun {
       linkOffset: linkOffset ?? this.linkOffset,
       linkPath: linkPath ?? this.linkPath,
       linkFragment: linkFragment ?? this.linkFragment,
+      linkHref: linkHref ?? this.linkHref,
+      sourceCfi: sourceCfi ?? this.sourceCfi,
+      sourceOffset: sourceOffset ?? this.sourceOffset,
+      underline: underline ?? this.underline,
+      strikethrough: strikethrough ?? this.strikethrough,
+      overline: overline ?? this.overline,
+      color: color ?? this.color,
+      backgroundColor: backgroundColor ?? this.backgroundColor,
+      borderColor: borderColor ?? this.borderColor,
+      borderWidth: borderWidth ?? this.borderWidth,
+      borderSides: borderSides ?? this.borderSides,
+      borderRadius: borderRadius ?? this.borderRadius,
+      paddingHorizontal: paddingHorizontal ?? this.paddingHorizontal,
+      paddingVertical: paddingVertical ?? this.paddingVertical,
+      fontScale: fontScale ?? this.fontScale,
+      fontFamily: fontFamily ?? this.fontFamily,
     );
   }
 
@@ -114,6 +222,22 @@ class InlineRun {
       if (italic) 'italic': true,
       if (linkChapter != null) 'linkChapter': linkChapter,
       if (linkChapter != null) 'linkOffset': linkOffset ?? 0,
+      if (linkHref != null) 'linkHref': linkHref,
+      if (sourceCfi != null) 'sourceCfi': sourceCfi,
+      if (sourceOffset != null) 'sourceOffset': sourceOffset,
+      if (underline) 'underline': true,
+      if (strikethrough) 'strikethrough': true,
+      if (overline) 'overline': true,
+      if (color != null) 'color': color,
+      if (backgroundColor != null) 'bg': backgroundColor,
+      if (borderColor != null) 'borderColor': borderColor,
+      if (borderWidth != null) 'borderWidth': borderWidth,
+      if (borderSides != 15) 'borderSides': borderSides,
+      if (borderRadius != null) 'borderRadius': borderRadius,
+      if (paddingHorizontal != null) 'paddingHorizontal': paddingHorizontal,
+      if (paddingVertical != null) 'paddingVertical': paddingVertical,
+      if (fontScale != null) 'fontScale': fontScale,
+      if (fontFamily != null) 'fontFamily': fontFamily,
     };
   }
 
@@ -132,6 +256,22 @@ class InlineRun {
       italic: json['italic'] == true,
       linkChapter: (json['linkChapter'] as num?)?.toInt(),
       linkOffset: (json['linkOffset'] as num?)?.toInt(),
+      linkHref: json['linkHref'] as String?,
+      sourceCfi: json['sourceCfi'] as String?,
+      sourceOffset: (json['sourceOffset'] as num?)?.toInt(),
+      underline: json['underline'] == true,
+      strikethrough: json['strikethrough'] == true,
+      overline: json['overline'] == true,
+      color: (json['color'] as num?)?.toInt(),
+      backgroundColor: (json['bg'] as num?)?.toInt(),
+      borderColor: (json['borderColor'] as num?)?.toInt(),
+      borderWidth: (json['borderWidth'] as num?)?.toDouble(),
+      borderSides: (json['borderSides'] as num?)?.toInt() ?? 15,
+      borderRadius: (json['borderRadius'] as num?)?.toDouble(),
+      paddingHorizontal: (json['paddingHorizontal'] as num?)?.toDouble(),
+      paddingVertical: (json['paddingVertical'] as num?)?.toDouble(),
+      fontScale: (json['fontScale'] as num?)?.toDouble(),
+      fontFamily: json['fontFamily'] as String?,
     );
   }
 }
@@ -153,6 +293,18 @@ class ContentBlock {
   /// 是否首行缩进两字（用于正文段落）。
   final bool firstLineIndent;
 
+  /// EPUB CSS 块级样式（尺寸为相对阅读字号的 em 倍数）。
+  final String? textAlign;
+  final int? backgroundColor;
+  final int? borderColor;
+  final double? borderWidth;
+  /// 哪些边有边框：1=上，2=右，4=下，8=左；默认四边。
+  final int borderSides;
+  final double? borderRadius;
+  final double? paddingHorizontal;
+  final double? paddingVertical;
+  final double? marginBottom;
+
   ContentBlock({
     required this.kind,
     required List<InlineRun> runs,
@@ -160,6 +312,15 @@ class ContentBlock {
     this.ordered = false,
     this.anchor,
     this.firstLineIndent = false,
+    this.textAlign,
+    this.backgroundColor,
+    this.borderColor,
+    this.borderWidth,
+    this.borderSides = 15,
+    this.borderRadius,
+    this.paddingHorizontal,
+    this.paddingVertical,
+    this.marginBottom,
   }) : runs = List.unmodifiable(runs);
 
   factory ContentBlock.text(
@@ -168,6 +329,15 @@ class ContentBlock {
     int level = 1,
     bool firstLineIndent = false,
     String? anchor,
+    String? textAlign,
+    int? backgroundColor,
+    int? borderColor,
+    double? borderWidth,
+    int? borderSides,
+    double? borderRadius,
+    double? paddingHorizontal,
+    double? paddingVertical,
+    double? marginBottom,
   }) {
     return ContentBlock(
       kind: kind,
@@ -175,6 +345,15 @@ class ContentBlock {
       level: level,
       anchor: anchor,
       firstLineIndent: firstLineIndent,
+      textAlign: textAlign,
+      backgroundColor: backgroundColor,
+      borderColor: borderColor,
+      borderWidth: borderWidth,
+      borderSides: borderSides ?? 15,
+      borderRadius: borderRadius,
+      paddingHorizontal: paddingHorizontal,
+      paddingVertical: paddingVertical,
+      marginBottom: marginBottom,
     );
   }
 
@@ -205,6 +384,15 @@ class ContentBlock {
     bool? ordered,
     String? anchor,
     bool? firstLineIndent,
+    String? textAlign,
+    int? backgroundColor,
+    int? borderColor,
+    double? borderWidth,
+    int? borderSides,
+    double? borderRadius,
+    double? paddingHorizontal,
+    double? paddingVertical,
+    double? marginBottom,
   }) {
     return ContentBlock(
       kind: kind ?? this.kind,
@@ -213,6 +401,15 @@ class ContentBlock {
       ordered: ordered ?? this.ordered,
       anchor: anchor ?? this.anchor,
       firstLineIndent: firstLineIndent ?? this.firstLineIndent,
+      textAlign: textAlign ?? this.textAlign,
+      backgroundColor: backgroundColor ?? this.backgroundColor,
+      borderColor: borderColor ?? this.borderColor,
+      borderWidth: borderWidth ?? this.borderWidth,
+      borderSides: borderSides ?? this.borderSides,
+      borderRadius: borderRadius ?? this.borderRadius,
+      paddingHorizontal: paddingHorizontal ?? this.paddingHorizontal,
+      paddingVertical: paddingVertical ?? this.paddingVertical,
+      marginBottom: marginBottom ?? this.marginBottom,
     );
   }
 
@@ -223,6 +420,15 @@ class ContentBlock {
       if (ordered) 'ordered': true,
       if (anchor != null) 'anchor': anchor,
       if (firstLineIndent) 'indent': true,
+      if (textAlign != null) 'align': textAlign,
+      if (backgroundColor != null) 'bg': backgroundColor,
+      if (borderColor != null) 'borderColor': borderColor,
+      if (borderWidth != null) 'borderWidth': borderWidth,
+      if (borderSides != 15) 'borderSides': borderSides,
+      if (borderRadius != null) 'borderRadius': borderRadius,
+      if (paddingHorizontal != null) 'paddingHorizontal': paddingHorizontal,
+      if (paddingVertical != null) 'paddingVertical': paddingVertical,
+      if (marginBottom != null) 'marginBottom': marginBottom,
       'runs': runs.map((r) => r.toJson()).toList(growable: false),
     };
   }
@@ -239,6 +445,15 @@ class ContentBlock {
       ordered: json['ordered'] == true,
       anchor: json['anchor'] as String?,
       firstLineIndent: json['indent'] == true,
+      textAlign: json['align'] as String?,
+      backgroundColor: (json['bg'] as num?)?.toInt(),
+      borderColor: (json['borderColor'] as num?)?.toInt(),
+      borderWidth: (json['borderWidth'] as num?)?.toDouble(),
+      borderSides: (json['borderSides'] as num?)?.toInt() ?? 15,
+      borderRadius: (json['borderRadius'] as num?)?.toDouble(),
+      paddingHorizontal: (json['paddingHorizontal'] as num?)?.toDouble(),
+      paddingVertical: (json['paddingVertical'] as num?)?.toDouble(),
+      marginBottom: (json['marginBottom'] as num?)?.toDouble(),
     );
   }
 }
@@ -371,7 +586,7 @@ class Chapter {
 /// 一本书的全部章节（持久化到 `books/<id>/chapters.json`）。
 class BookContent {
   /// 当前解析器内容版本。旧版本缓存（没有该字段，视为 0）在打开 EPUB 时会自动升级。
-  static const int currentParserVersion = 2;
+  static const int currentParserVersion = 3;
 
   /// 生成这份内容的解析器版本。
   final int parserVersion;

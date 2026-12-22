@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/settings_service.dart';
 import 'reader_settings_widgets.dart';
 
-enum _ReaderPanelView { main, fonts, customBackground, typography }
+enum _ReaderPanelView { main, fonts, customBackground, typography, aiSplit }
 
 /// 阅读页底部浮层里的设置面板（不改变阅读页整体布局，在原进度条位置出现）。
 ///
@@ -107,10 +107,112 @@ class _ReaderSettingsPanelState extends State<ReaderSettingsPanel> {
               onBack: () => setState(() => _view = _ReaderPanelView.main),
             ),
             const SizedBox(height: 4),
-            TypographyControls(service: service),
+            TypographyControls(
+              service: service,
+              onAiSplitTap: () => setState(() => _view = _ReaderPanelView.aiSplit),
+            ),
+          ],
+        );
+      case _ReaderPanelView.aiSplit:
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _PanelHeader(
+              title: 'AI拆分',
+              onBack: () => setState(() => _view = _ReaderPanelView.typography),
+            ),
+            const SizedBox(height: 4),
+            const _AiSplitSettingsBody(),
           ],
         );
     }
+  }
+}
+
+/// AI 拆分设置栏：当前版本所有能力默认关闭，且开关/API Key/角色/朗读均不可用。
+class _AiSplitSettingsBody extends StatelessWidget {
+  const _AiSplitSettingsBody();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final disabledColor = scheme.onSurface.withValues(alpha: 0.38);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            'AI拆分',
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: disabledColor,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          subtitle: Text(
+            '关闭（暂未开放）',
+            style: theme.textTheme.bodySmall?.copyWith(color: disabledColor),
+          ),
+          value: false,
+          onChanged: null,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'API Key 配置',
+          style: theme.textTheme.labelMedium?.copyWith(color: disabledColor),
+        ),
+        const SizedBox(height: 6),
+        const TextField(
+          enabled: false,
+          decoration: InputDecoration(
+            hintText: '暂未开放，无法配置',
+            prefixIcon: Icon(Icons.key_outlined),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 12),
+        const Divider(height: 1),
+        _DisabledSettingRow(icon: Icons.people_outline, label: '角色管理'),
+        const Divider(height: 1),
+        _DisabledSettingRow(icon: Icons.record_voice_over_outlined, label: '朗读引擎'),
+        const Divider(height: 1),
+        const SizedBox(height: 8),
+        Text(
+          '以上功能将在后续版本开放。',
+          style: theme.textTheme.labelSmall?.copyWith(color: disabledColor),
+        ),
+      ],
+    );
+  }
+}
+
+class _DisabledSettingRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _DisabledSettingRow({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final disabledColor = theme.colorScheme.onSurface.withValues(alpha: 0.38);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
+      child: Row(
+        children: [
+          Icon(icon, size: 19, color: disabledColor),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: theme.textTheme.bodyLarge?.copyWith(color: disabledColor),
+          ),
+          const Spacer(),
+          Icon(Icons.lock_outline, size: 16, color: disabledColor),
+        ],
+      ),
+    );
   }
 }
 
