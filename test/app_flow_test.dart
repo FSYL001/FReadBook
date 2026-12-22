@@ -1,0 +1,339 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:novelreader/app.dart';
+import 'package:novelreader/models/book.dart';
+import 'package:novelreader/models/reading_settings.dart';
+import 'package:novelreader/screens/reader/reader_page.dart';
+import 'package:novelreader/screens/reader/reader_settings_widgets.dart';
+import 'package:novelreader/screens/reader/search_page.dart';
+import 'package:novelreader/services/app_services.dart';
+import 'package:novelreader/services/settings_service.dart';
+import 'package:provider/provider.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+
+String _sampleText() {
+  final buffer = StringBuffer();
+  buffer.writeln('第一章 初遇');
+  for (var i = 0; i < 60; i++) {
+    buffer.writeln('这是第一章的第${i + 1}段测试内容，用于验证分页模式和滚动阅读都能正常工作，关键词是阅读。');
+  }
+  buffer.writeln('第二章 重逢');
+  for (var i = 0; i < 8; i++) {
+    buffer.writeln('重逢后的第${i + 1}段内容，也提到了告白。');
+  }
+  return buffer.toString();
+}
+
+void main() {
+  late Directory tempDir;
+  late AppServices services;
+  late Book book;
+
+  Future<Book> importTxt(String name, String text) async {
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    final parsed = await services.importer.parseBytes(bytes, name);
+    final outcome = await services.library.importParsed(parsed, bytes);
+    return outcome.book;
+  }
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('freadbook_flow_');
+    services = await AppServices.bootstrap(dataRoot: tempDir.path);
+    book = await importTxt('测试小说.txt', _sampleText());
+    // 预热内容缓存，避免 widget 测试主体里等待真实文件 I/O。
+    await services.library.loadContent(book);
+  });
+
+  tearDown(() async {
+    try {
+      await tempDir.delete(recursive: true);
+    } catch (_) {}
+  });
+
+  void setSurface(WidgetTester tester, Size size) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
+
+  Future<void> pumpReader(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  /// 阅读页的章节内容来自真实文件读取；widget 测试运行在 FakeAsync 中，
+  /// 必须用 runAsync 留出真实事件循环，等 I/O 完成后内容才会渲染。
+  Future<void> openBook(WidgetTester tester) async {
+    await tester.tap(find.text('测试小说').first);
+    await tester.pump();
+    await pumpReader(tester);
+  }
+
+  /// 阅读页打开时不能使用 pumpAndSettle：阅读页的时钟/计时器会周期性触发帧。
+  Future<void> pumpFrames(WidgetTester tester, {int count = 6, int ms = 100}) async {
+    for (var i = 0; i < count; i++) {
+      await tester.pump(Duration(milliseconds: ms));
+    }
+  }
+
+  Future<void> exitReaderByBack(WidgetTester tester) async {
+    for (var i = 0; i < 3; i++) {
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    for (var i = 0; i < 20 && find.byType(ReaderPage).evaluate().isNotEmpty; i++) {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      });
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('书架→阅读→菜单自动隐藏→2秒内3次返回才退出', (tester) async {
+    setSurface(tester, const Size(900, 700));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+
+    // 启动即书架
+    expect(find.text('书架'), findsWidgets);
+    expect(find.text('测试小说'), findsWidgets);
+    expect(find.text('书源'), findsOneWidget);
+    expect(find.text('设定'), findsOneWidget);
+
+    await openBook(tester);
+    expect(find.byType(ReaderPage), findsOneWidget);
+    expect(find.byType(SelectableText), findsWidgets);
+
+    // 点中央显示菜单
+    final readerCenter = tester.getCenter(find.byType(ReaderPage));
+    await tester.tapAt(readerCenter);
+    await tester.pump();
+    expect(find.text('目录'), findsOneWidget);
+    expect(find.text('书签'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('上一章'), findsOneWidget);
+    expect(find.text('下一章'), findsOneWidget);
+
+    // 5 秒无操作自动隐藏
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('上一章'), findsNothing);
+    expect(find.text('目录'), findsNothing);
+
+    // 返回一次：不退出，只提示
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.textContaining('再按 2 次返回书架'), findsOneWidget);
+    expect(find.byType(ReaderPage), findsOneWidget);
+
+    // 继续按两次（2 秒内共 3 次）→ 返回书架
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 20 && find.byType(ReaderPage).evaluate().isNotEmpty; i++) {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      });
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(ReaderPage), findsNothing);
+    expect(find.text('测试小说'), findsWidgets);
+    expect(services.library.shelfBooks.single.lastReadAt, isNotNull);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('分页模式：无动画/平移均可翻页且进度随之前进', (tester) async {
+    setSurface(tester, const Size(420, 780));
+    services.settings.updateReader(
+      (r) => r.copyWith(pageTurnMode: PageTurnMode.none, fontSize: 20),
+    );
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+    expect(tester.takeException(), isNull);
+
+    // 翻到下一页（无动画）
+    final rect = tester.getRect(find.byType(ReaderPage));
+    final rightTap = Offset(rect.left + rect.width * 0.88, rect.top + rect.height * 0.5);
+    await tester.tapAt(rightTap);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 900));
+    final afterFirst = services.library.byId(book.id)!;
+    expect(afterFirst.currentChapter, 0);
+    expect(afterFirst.currentOffset, greaterThan(0), reason: '翻页后章内偏移应前进');
+
+    // 切到平移，再翻一页
+    services.settings.updateReader((r) => r.copyWith(pageTurnMode: PageTurnMode.slide));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final beforeSlide = services.library.byId(book.id)!.currentOffset;
+    await tester.tapAt(rightTap);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 900));
+    final afterSlide = services.library.byId(book.id)!;
+    expect(afterSlide.currentOffset, greaterThan(beforeSlide));
+    expect(tester.takeException(), isNull);
+
+    // 切回滚动模式仍然正常
+    services.settings.updateReader((r) => r.copyWith(pageTurnMode: PageTurnMode.scroll));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(ScrollablePositionedList), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('阅读设置面板：分页方式、字号、字体、排版与即时持久化', (tester) async {
+    setSurface(tester, const Size(900, 700));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    await tester.tapAt(tester.getCenter(find.byType(ReaderPage)));
+    await tester.pump();
+    await tester.tap(find.text('设置'));
+    await pumpFrames(tester);
+    expect(find.text('A+'), findsOneWidget);
+    expect(find.text('排版设置'), findsOneWidget);
+    expect(find.text('翻页方式'), findsOneWidget);
+
+    // 翻页方式：平移
+    await tester.tap(find.text('平移'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(services.settings.reader.pageTurnMode, PageTurnMode.slide);
+
+    // 字号 +
+    final beforeSize = services.settings.reader.fontSize;
+    await tester.tap(find.text('A+'));
+    await tester.pump();
+    expect(services.settings.reader.fontSize, beforeSize + 1);
+
+    // 字体面板：切换中文为霞鹜文楷
+    await tester.tap(find.text('思源宋体'));
+    await pumpFrames(tester);
+    expect(find.text('中文字体'), findsOneWidget);
+    expect(find.text('英文字体'), findsOneWidget);
+    expect(find.text('系统字体'), findsWidgets);
+    await tester.tap(find.text('霞鹜文楷'));
+    await tester.pump();
+    expect(services.settings.reader.chineseFontId, 'lxgw_wenkai');
+    expect(find.text('霞鹜文楷'), findsWidgets);
+
+    // 返回主面板，进入排版设置
+    await tester.tap(find.byTooltip('返回上一级'));
+    await tester.pump();
+    await tester.tap(find.text('排版设置'));
+    await pumpFrames(tester);
+    expect(find.text('页边距'), findsOneWidget);
+    expect(find.text('自定义'), findsWidgets);
+    // 行距预设「大」
+    await tester.tap(find.text('大'));
+    await tester.pump();
+    expect(services.settings.reader.lineHeight, 2.05);
+    // 段落间距滑杆存在（两个「行距」标签之一 + 「段距」）
+    expect(find.text('段距'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('返回上一级'));
+    await tester.pump();
+    // 内存设置统一出口（设置写入文件由 tearDown 中的 flush 完成）
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(services.settings.reader.pageTurnMode, PageTurnMode.slide);
+    expect(services.settings.reader.chineseFontId, 'lxgw_wenkai');
+    expect(services.settings.reader.lineHeight, 2.05);
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('本书内搜索：按章节展示结果，点击结果跳转到对应章节', (tester) async {
+    setSurface(tester, const Size(900, 700));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    await tester.tapAt(tester.getCenter(find.byType(ReaderPage)));
+    await tester.pump();
+    await tester.tap(find.byTooltip('搜索本书'));
+    await pumpFrames(tester);
+    expect(find.byType(ReaderSearchPage), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, '告白');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('共找到'), findsOneWidget);
+    expect(find.text('第二章 重逢'), findsWidgets);
+
+    // 点击第一条结果（第二章中的「告白」）
+    final hitFinder = find.byWidgetPredicate(
+      (w) => w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('search-hit-'),
+    );
+    expect(hitFinder, findsWidgets);
+    await tester.tap(hitFinder.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 1000));
+    expect(find.byType(ReaderSearchPage), findsNothing);
+    expect(find.byType(ReaderPage), findsOneWidget);
+    // 阅读进度已跳到第二章（保存计时器触发后写入书库）
+    expect(services.library.byId(book.id)!.currentChapter, 1);
+    expect(tester.takeException(), isNull);
+
+    await exitReaderByBack(tester);
+  });
+
+  testWidgets('自定义背景：保存到收藏色位并点击应用', (tester) async {
+    // 设为米黄，便于验证「保存后再应用」
+    services.settings.setReaderBackground(0xFFF4ECD8);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<SettingsService>.value(
+        value: services.settings,
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: CustomBackgroundEditor(service: services.settings),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('收藏色位（点色位直接应用）'), findsOneWidget);
+
+    // 调好颜色后点「保存」，再点第一个空色位
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    expect(find.text('取消保存'), findsOneWidget);
+    expect(find.text('点击下方色位保存当前颜色'), findsOneWidget);
+    await tester.tap(find.byTooltip('空色位').first);
+    await tester.pump();
+    final savedColor = services.settings.reader.customBackgrounds[0];
+    expect(savedColor, 0xFFF4ECD8);
+    expect(find.text('收藏色位（点色位直接应用）'), findsOneWidget);
+
+    // 切到其他背景，再点色位直接应用
+    services.settings.setReaderBackground(0xFFE9E9E7);
+    await tester.pump();
+    expect(services.settings.reader.backgroundColor, 0xFFE9E9E7);
+    final filledSlot = find.byWidgetPredicate(
+      (w) => w is Tooltip && (w.message ?? '').startsWith('应用颜色'),
+    );
+    expect(filledSlot, findsOneWidget);
+    await tester.tap(filledSlot);
+    await tester.pump();
+    expect(services.settings.reader.backgroundColor, 0xFFF4ECD8);
+  });
+}
