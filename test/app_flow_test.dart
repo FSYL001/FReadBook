@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -28,6 +29,11 @@ String _sampleText() {
   return buffer.toString();
 }
 
+String _shortText() {
+  return '第一章 很短\n只有两段。\n这是第一段的结束。\n'
+      '第二章 下一页\n这是第二章的内容。\n';
+}
+
 void main() {
   late Directory tempDir;
   late AppServices services;
@@ -46,6 +52,8 @@ void main() {
     book = await importTxt('测试小说.txt', _sampleText());
     // 预热内容缓存，避免 widget 测试主体里等待真实文件 I/O。
     await services.library.loadContent(book);
+    final shortBook = await importTxt('短书.txt', _shortText());
+    await services.library.loadContent(shortBook);
   });
 
   tearDown(() async {
@@ -147,7 +155,7 @@ void main() {
     }
     expect(find.byType(ReaderPage), findsNothing);
     expect(find.text('测试小说'), findsWidgets);
-    expect(services.library.shelfBooks.single.lastReadAt, isNotNull);
+    expect(services.library.byId(book.id)!.lastReadAt, isNotNull);
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
   });
@@ -335,5 +343,37 @@ void main() {
     await tester.tap(filledSlot);
     await tester.pump();
     expect(services.settings.reader.backgroundColor, 0xFFF4ECD8);
+  });
+
+  testWidgets('滚动模式：章节末尾继续向下滚动直接进入下一章', (tester) async {
+    setSurface(tester, const Size(700, 700));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('短书').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final pointer = TestPointer(tester.nextPointer, ui.PointerDeviceKind.mouse);
+    final center = tester.getCenter(find.byType(ReaderPage));
+    await tester.sendEventToBinding(pointer.hover(center));
+    await tester.pump();
+
+    bool chapter2Visible() => tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .any((s) => (s.textSpan?.toPlainText() ?? '').contains('这是第二章的内容'));
+
+    // 短章节整章在屏幕内，底部直接显示“继续下滑进入下一章”
+    expect(find.text('继续下滑进入下一章'), findsOneWidget);
+
+    // 在末尾继续向下滚轮：不需要点击按钮，应直接进入下一章
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(chapter2Visible(), isTrue);
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
   });
 }

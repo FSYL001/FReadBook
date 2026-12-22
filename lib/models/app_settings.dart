@@ -46,16 +46,25 @@ String themeColorName(int color) {
 }
 
 class AppSettings {
+  static const String defaultNickname = '读者';
+  static const String defaultBio = '在文字里，遇见更大的世界。';
+
   final AppThemeMode themeMode;
   final int themeColor;
 
   /// 头像相对路径（相对于应用数据目录），null 表示默认头像。
   final String? avatarPath;
 
+  /// 用户昵称与个人简介（仅本机保存）。
+  final String nickname;
+  final String bio;
+
   const AppSettings({
     this.themeMode = AppThemeMode.system,
     this.themeColor = 0xFFE5483F,
     this.avatarPath,
+    this.nickname = defaultNickname,
+    this.bio = defaultBio,
   });
 
   AppSettings copyWith({
@@ -63,11 +72,15 @@ class AppSettings {
     int? themeColor,
     String? avatarPath,
     bool clearAvatar = false,
+    String? nickname,
+    String? bio,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
       themeColor: themeColor ?? this.themeColor,
       avatarPath: clearAvatar ? null : (avatarPath ?? this.avatarPath),
+      nickname: nickname ?? this.nickname,
+      bio: bio ?? this.bio,
     );
   }
 
@@ -75,6 +88,8 @@ class AppSettings {
         'themeMode': themeMode.name,
         'themeColor': themeColor,
         if (avatarPath != null) 'avatarPath': avatarPath,
+        'nickname': nickname,
+        'bio': bio,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -82,6 +97,8 @@ class AppSettings {
       themeMode: appThemeModeFromString(json['themeMode'] as String?),
       themeColor: (json['themeColor'] as num?)?.toInt() ?? 0xFFE5483F,
       avatarPath: json['avatarPath'] as String?,
+      nickname: json['nickname'] as String? ?? defaultNickname,
+      bio: json['bio'] as String? ?? defaultBio,
     );
   }
 }

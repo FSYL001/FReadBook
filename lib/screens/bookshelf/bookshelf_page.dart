@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
+import '../../core/app_config.dart';
 import '../../models/book.dart';
 import '../../services/app_services.dart';
 import '../../services/library_service.dart';
@@ -12,6 +13,7 @@ import '../reader/reader_page.dart';
 import 'book_cover.dart';
 import 'book_detail_sheet.dart';
 import 'group_pages.dart';
+import 'group_shelf_page.dart';
 
 /// 书架页：网格展示、导入、多选、分组筛选、详情面板入口。
 class BookshelfPage extends StatefulWidget {
@@ -312,7 +314,16 @@ class _BookshelfPageState extends State<BookshelfPage> {
     if (filter != null && filter != _ungrouped && library.groupById(filter) == null) {
       filter = null;
     }
-    final books = _filteredBooks(library, filter);
+    final showingAll = filter == null;
+    final books = showingAll
+        ? library.shelfBooks.where((b) => b.groupId == null).toList(growable: false)
+        : _filteredBooks(library, filter);
+    final entries = <_ShelfEntry>[
+      if (showingAll)
+        for (final g in groups)
+          _ShelfEntry.folder(g, library.shelfBooksForGroup(g.id)),
+      for (final b in books) _ShelfEntry.book(b),
+    ];
     _selected.removeWhere((id) => library.byId(id)?.onShelf != true);
 
     final selectedBooks = _selected
@@ -324,7 +335,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
 
     final appBar = AppBar(
       title: Text(
-        _multiSelect ? '已选 ${_selected.length} 项' : '书架',
+        _multiSelect ? '已选 ${_selected.length} 项' : AppConfig.displayName,
         style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
       ),
       actions: _multiSelect
@@ -400,8 +411,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
     );
 
     Widget body;
-    if (books.isEmpty) {
-      final shelfEmpty = library.shelfBooks.isEmpty;
+    if (entries.isEmpty) {
+      final shelfEmpty = library.shelfBooks.isEmpty && groups.isEmpty;
       body = EmptyState(
         icon: Icons.menu_book_outlined,
         title: shelfEmpty ? '书架还是空的' : '这个分组下还没有书',
@@ -431,9 +442,25 @@ class _BookshelfPageState extends State<BookshelfPage> {
               mainAxisSpacing: 16,
               mainAxisExtent: extent,
             ),
-            itemCount: books.length,
+            itemCount: entries.length,
             itemBuilder: (context, index) {
-              final book = books[index];
+              final entry = entries[index];
+              if (entry.group != null) {
+                final group = entry.group!;
+                return GroupFolderCard(
+                  group: group,
+                  books: entry.books,
+                  onTap: () {
+                    if (_multiSelect) return;
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => GroupShelfPage(groupId: group.id),
+                      ),
+                    );
+                  },
+                );
+              }
+              final book = entry.book!;
               return _BookCard(
                 book: book,
                 multiSelect: _multiSelect,
@@ -689,6 +716,19 @@ class _BookCard extends StatelessWidget {
   }
 }
 
+/// 书架网格中的一项：一本书，或一个分组文件夹。
+class _ShelfEntry {
+  final Book? book;
+  final BookGroup? group;
+  final List<Book> books;
+
+  const _ShelfEntry.book(this.book)
+      : group = null,
+        books = const [];
+
+  const _ShelfEntry.folder(this.group, this.books) : book = null;
+}
+
 class _FilterChip extends StatelessWidget {
   final String label;
   final bool selected;
@@ -709,14 +749,23 @@ class _FilterChip extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: selected ? scheme.primary : scheme.onSurfaceVariant,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 56, minHeight: 36),
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      height: 1.25,
+                    ),
+              ),
+            ),
           ),
         ),
       ),

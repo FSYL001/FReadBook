@@ -71,6 +71,8 @@ Map<String, dynamic> exportBookEntry(Book book, {String? groupName}) {
     'addedAt': book.addedAt.toIso8601String(),
     'bookmarks': book.bookmarks.map((b) => b.toJson()).toList(growable: false),
     'notes': book.notes.map((n) => n.toJson()).toList(growable: false),
+    'paragraphComments':
+        book.paragraphComments.map((c) => c.toJson()).toList(growable: false),
   };
 }
 
@@ -143,6 +145,20 @@ Book applyBackupEntryToBook(
     }
   }
 
+  // 段评合并：按 id 去重
+  final paragraphComments = <ParagraphComment>[...book.paragraphComments];
+  final existingCommentIds = paragraphComments.map((c) => c.id).toSet();
+  final rawComments = entry['paragraphComments'];
+  if (rawComments is List) {
+    for (final raw in rawComments.whereType<Map>()) {
+      final c = ParagraphComment.fromJson(Map<String, dynamic>.from(raw));
+      if (c.id.isNotEmpty && !existingCommentIds.contains(c.id)) {
+        paragraphComments.add(c);
+        existingCommentIds.add(c.id);
+      }
+    }
+  }
+
   String? groupId = book.groupId;
   final rawGroupName = entry['groupName'];
   if (rawGroupName is String && rawGroupName.trim().isNotEmpty) {
@@ -160,6 +176,7 @@ Book applyBackupEntryToBook(
     tags: tags,
     bookmarks: bookmarks,
     notes: notes,
+    paragraphComments: paragraphComments,
     groupId: groupId,
   );
 }

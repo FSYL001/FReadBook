@@ -90,6 +90,49 @@ class Note {
       );
 }
 
+/// 段评：针对某一整段正文写下的评价/随感。
+class ParagraphComment {
+  final String id;
+  final int chapterIndex;
+  final int charOffset;
+  final String chapterTitle;
+
+  /// 被评价的段落原文。
+  final String paragraphText;
+  final String content;
+  final DateTime createdAt;
+
+  const ParagraphComment({
+    required this.id,
+    required this.chapterIndex,
+    required this.charOffset,
+    required this.chapterTitle,
+    required this.paragraphText,
+    required this.content,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'chapterIndex': chapterIndex,
+        'charOffset': charOffset,
+        'chapterTitle': chapterTitle,
+        'paragraphText': paragraphText,
+        'content': content,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory ParagraphComment.fromJson(Map<String, dynamic> json) => ParagraphComment(
+        id: json['id'] as String? ?? '',
+        chapterIndex: (json['chapterIndex'] as num?)?.toInt() ?? 0,
+        charOffset: (json['charOffset'] as num?)?.toInt() ?? 0,
+        chapterTitle: json['chapterTitle'] as String? ?? '',
+        paragraphText: json['paragraphText'] as String? ?? '',
+        content: json['content'] as String? ?? '',
+        createdAt: _parseDate(json['createdAt']) ?? DateTime.now(),
+      );
+}
+
 /// 书架分组。
 class BookGroup {
   final String id;
@@ -172,6 +215,7 @@ class Book {
   final List<String> tags;
   final List<Bookmark> bookmarks;
   final List<Note> notes;
+  final List<ParagraphComment> paragraphComments;
 
   const Book({
     required this.id,
@@ -199,6 +243,7 @@ class Book {
     this.tags = const [],
     this.bookmarks = const [],
     this.notes = const [],
+    this.paragraphComments = const [],
   });
 
   /// 是否已经开始阅读。
@@ -259,6 +304,7 @@ class Book {
     List<String>? tags,
     List<Bookmark>? bookmarks,
     List<Note>? notes,
+    List<ParagraphComment>? paragraphComments,
   }) {
     return Book(
       id: id,
@@ -288,6 +334,7 @@ class Book {
       tags: tags ?? this.tags,
       bookmarks: bookmarks ?? this.bookmarks,
       notes: notes ?? this.notes,
+      paragraphComments: paragraphComments ?? this.paragraphComments,
     );
   }
 
@@ -317,6 +364,8 @@ class Book {
         'tags': tags,
         'bookmarks': bookmarks.map((b) => b.toJson()).toList(growable: false),
         'notes': notes.map((n) => n.toJson()).toList(growable: false),
+        'paragraphComments':
+            paragraphComments.map((c) => c.toJson()).toList(growable: false),
       };
 
   factory Book.fromJson(Map<String, dynamic> json) {
@@ -354,6 +403,10 @@ class Book {
       notes: ((json['notes'] as List?) ?? const [])
           .whereType<Map>()
           .map((m) => Note.fromJson(Map<String, dynamic>.from(m)))
+          .toList(growable: false),
+      paragraphComments: ((json['paragraphComments'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => ParagraphComment.fromJson(Map<String, dynamic>.from(m)))
           .toList(growable: false),
     );
   }

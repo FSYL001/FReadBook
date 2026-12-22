@@ -49,6 +49,8 @@ class SettingsPage extends StatelessWidget {
                 _ProfileCard(
                   avatarPath: app.avatarPath,
                   totalSeconds: library.totalReadingSeconds,
+                  nickname: app.nickname,
+                  bio: app.bio,
                 ),
                 const SizedBox(height: 20),
                 SettingsGroup(
@@ -208,8 +210,15 @@ class SettingsPage extends StatelessWidget {
 class _ProfileCard extends StatelessWidget {
   final String? avatarPath;
   final int totalSeconds;
+  final String nickname;
+  final String bio;
 
-  const _ProfileCard({required this.avatarPath, required this.totalSeconds});
+  const _ProfileCard({
+    required this.avatarPath,
+    required this.totalSeconds,
+    required this.nickname,
+    required this.bio,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -222,8 +231,8 @@ class _ProfileCard extends StatelessWidget {
       avatar = ClipOval(
         child: Image.file(
           file,
-          width: 64,
-          height: 64,
+          width: 88,
+          height: 88,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => _defaultAvatar(scheme),
         ),
@@ -232,58 +241,115 @@ class _ProfileCard extends StatelessWidget {
       avatar = _defaultAvatar(scheme);
     }
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.fromLTRB(20, 20, 8, 20),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             GestureDetector(
               onTap: () => _pickAvatar(context),
               child: Stack(
                 children: [
                   Container(
-                    width: 68,
-                    height: 68,
+                    width: 88,
+                    height: 88,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(color: scheme.outlineVariant),
                     ),
-                    child: ClipOval(child: SizedBox.expand(child: FittedBox(fit: BoxFit.cover, child: SizedBox(width: 64, height: 64, child: Center(child: avatar))))),
+                    child: ClipOval(
+                      child: SizedBox.expand(
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: SizedBox(
+                            width: 84,
+                            height: 84,
+                            child: Center(child: avatar),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                   Positioned(
                     right: 0,
                     bottom: 0,
                     child: Container(
-                      width: 22,
-                      height: 22,
+                      width: 26,
+                      height: 26,
                       decoration: BoxDecoration(
                         color: scheme.primary,
                         shape: BoxShape.circle,
                         border: Border.all(color: scheme.surface, width: 2),
                       ),
-                      child: Icon(Icons.edit_outlined, size: 11, color: scheme.onPrimary),
+                      child: Icon(Icons.edit_outlined, size: 13, color: scheme.onPrimary),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 16),
+            const SizedBox(width: 18),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('读者', style: theme.textTheme.titleLarge),
-                  const SizedBox(height: 4),
-                  Text(
-                    '累计阅读 ${formatDuration(totalSeconds)}',
-                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '点击头像可更换',
-                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.only(top: 4, right: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      nickname,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      bio,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.schedule_outlined,
+                          size: 15,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '累计阅读 ${formatDuration(totalSeconds)}',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: '编辑资料',
+              icon: Icon(Icons.more_vert, color: scheme.onSurfaceVariant),
+              onSelected: (value) {
+                if (value == 'edit') _editProfile(context);
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'edit',
+                  child: Row(
+                    children: [
+                      Icon(Icons.edit_outlined, size: 18),
+                      SizedBox(width: 10),
+                      Text('编辑资料'),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -295,8 +361,65 @@ class _ProfileCard extends StatelessWidget {
     return Container(
       color: scheme.surfaceContainerHigh,
       alignment: Alignment.center,
-      child: Icon(Icons.person_outline, size: 34, color: scheme.onSurfaceVariant),
+      child: Icon(Icons.person_outline, size: 46, color: scheme.onSurfaceVariant),
     );
+  }
+
+  Future<void> _editProfile(BuildContext context) async {
+    final service = context.read<SettingsService>();
+    final nicknameController = TextEditingController(text: service.app.nickname);
+    final bioController = TextEditingController(text: service.app.bio);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('编辑资料'),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nicknameController,
+                maxLength: 20,
+                decoration: const InputDecoration(
+                  labelText: '昵称',
+                  hintText: '输入你的昵称',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: bioController,
+                minLines: 3,
+                maxLines: 5,
+                maxLength: 80,
+                decoration: const InputDecoration(
+                  labelText: '个人简介',
+                  hintText: '写一句介绍自己的话',
+                  alignLabelWithHint: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (saved == true) {
+      service.updateProfile(
+        nickname: nicknameController.text,
+        bio: bioController.text,
+      );
+      if (context.mounted) showAppSnack(context, '资料已更新');
+    }
   }
 
   Future<void> _pickAvatar(BuildContext context) async {

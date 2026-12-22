@@ -192,9 +192,43 @@ class LibraryService extends ChangeNotifier {
     if (data == null) {
       throw const FormatException('书籍内容文件丢失，请重新导入这本书。');
     }
-    final content = BookContent.fromJson(data);
+    var content = BookContent.fromJson(data);
+    if (book.type == BookType.epub &&
+        content.parserVersion < BookContent.currentParserVersion) {
+      content = await _upgradeEpubContent(book, content);
+    }
     _contentCache[book.id] = content;
     return content;
+  }
+
+  /// 旧版本导入的 EPUB 内容升级：用当前解析器重新解析原始文件，
+  /// 补上分卷信息、书内链接等新特性。只有在章节数量与标题完全一致时才替换，
+  /// 这样阅读进度（章节索引 + 字符偏移）不会错位；否则保持原内容不变。
+  Future<BookContent> _upgradeEpubContent(Book book, BookContent old) async {
+    try {
+      final bytes = await store.readBytes(book.filePath);
+      if (bytes == null || bytes.isEmpty) return old;
+      final parsed = await importService.parseBytes(
+        bytes,
+        'upgrade.epub',
+        smartSplit: book.smartSplit,
+      );
+      final next = parsed.content;
+      if (next.chapters.length != old.chapters.length) return old;
+      for (var i = 0; i < old.chapters.length; i++) {
+        if (next.chapters[i].title != old.chapters[i].title) return old;
+      }
+      for (final entry in parsed.images.entries) {
+        await store.writeBytes(
+          '${paths.bookImagesRel(book.id)}/${entry.key}',
+          entry.value,
+        );
+      }
+      await store.writeJson(book.contentFilePath, next.toJson());
+      return next;
+    } catch (_) {
+      return old;
+    }
   }
 
   /// 查找重复书籍：文件哈希一致，或书名/作者一致且字数相同（TXT）/同名同作者（EPUB）。
@@ -607,6 +641,44 @@ class LibraryService extends ChangeNotifier {
     if (b == null) return;
     _books[bookId] = b.copyWith(
       notes: b.notes.where((x) => x.id != noteId).toList(growable: false),
+    );
+    notifyListeners();
+    _persistSoon(immediate: true);
+  }
+
+  ParagraphComment? addParagraphComment(
+    String bookId, {
+    required int chapterIndex,
+    required int charOffset,
+    required String chapterTitle,
+    required String paragraphText,
+    required String content,
+  }) {
+    final b = _books[bookId];
+    if (b == null) return null;
+    final comment = ParagraphComment(
+      id: generateId('pc'),
+      chapterIndex: chapterIndex,
+      charOffset: charOffset,
+      chapterTitle: chapterTitle,
+      paragraphText: paragraphText,
+      content: content,
+      createdAt: DateTime.now(),
+    );
+    _books[bookId] = b.copyWith(
+      paragraphComments: [...b.paragraphComments, comment],
+    );
+    notifyListeners();
+    _persistSoon(immediate: true);
+    return comment;
+  }
+
+  void removeParagraphComment(String bookId, String commentId) {
+    final b = _books[bookId];
+    if (b == null) return;
+    _books[bookId] = b.copyWith(
+      paragraphComments:
+          b.paragraphComments.where((x) => x.id != commentId).toList(growable: false),
     );
     notifyListeners();
     _persistSoon(immediate: true);

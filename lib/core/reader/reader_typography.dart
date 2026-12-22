@@ -121,7 +121,13 @@ class ReaderTypography {
       if (to <= from) continue;
       final piece = text.substring(from - runStart, to - runStart);
       if (piece.isEmpty) continue;
-      result.add(InlineRun.text(piece, bold: run.bold, italic: run.italic));
+      result.add(InlineRun.text(
+        piece,
+        bold: run.bold,
+        italic: run.italic,
+        linkChapter: run.linkChapter,
+        linkOffset: run.linkOffset,
+      ));
     }
     return result;
   }
@@ -135,6 +141,7 @@ class ReaderTypography {
     required Color textColor,
     required Color secondaryColor,
     required bool isBlockStart,
+    Color? linkColor,
   }) {
     final base = blockStyle(
       block,
@@ -149,10 +156,13 @@ class ReaderTypography {
     }
     for (final run in sliceRuns(block, start, end)) {
       TextStyle? style;
-      if (run.bold || run.italic) {
+      if (run.bold || run.italic || run.linkChapter != null) {
         style = base.copyWith(
           fontWeight: run.bold ? FontWeight.w700 : null,
           fontStyle: run.italic ? FontStyle.italic : null,
+          color: run.linkChapter != null ? (linkColor ?? base.color) : null,
+          decoration: run.linkChapter != null ? TextDecoration.underline : null,
+          decorationColor: run.linkChapter != null ? (linkColor ?? base.color) : null,
         );
       }
       children.add(TextSpan(text: run.text, style: style));

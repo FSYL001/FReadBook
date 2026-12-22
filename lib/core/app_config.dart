@@ -2,8 +2,16 @@
 class AppConfig {
   AppConfig._();
 
-  /// 应用显示名（临时值）
-  static const String appName = '阅读';
+  /// 应用显示名（英文名）与中文名。
+  static const String appName = 'Fread';
+  static const String appNameZh = '风月';
+  static const String displayName = 'Fread · 风月';
+
+  /// 作者与链接。
+  static const String authorNames = '风神翼龙 / FSYL001 / 纯白蒲公英';
+  static const String website = 'fread.fsyl001.sbs';
+  static const String authorBlog = 'link.fsyl001.sbs';
+  static const String tagline = '本地 TXT / EPUB 小说阅读器';
 
   /// 应用英文标识（用于目录名、导出文件名等）
   static const String appId = 'FreadBook';

@@ -26,6 +26,14 @@ class InlineRun {
   final int? imageWidth;
   final int? imageHeight;
 
+  /// EPUB 内部链接解析后的目标章节与章内字符偏移。
+  final int? linkChapter;
+  final int? linkOffset;
+
+  /// 解析阶段的临时链接目标：压缩包内文档路径与片段（不持久化）。
+  final String? linkPath;
+  final String? linkFragment;
+
   const InlineRun({
     this.text,
     this.image,
@@ -33,9 +41,21 @@ class InlineRun {
     this.italic = false,
     this.imageWidth,
     this.imageHeight,
+    this.linkChapter,
+    this.linkOffset,
+    this.linkPath,
+    this.linkFragment,
   });
 
-  const InlineRun.text(this.text, {this.bold = false, this.italic = false})
+  const InlineRun.text(
+    this.text, {
+    this.bold = false,
+    this.italic = false,
+    this.linkChapter,
+    this.linkOffset,
+    this.linkPath,
+    this.linkFragment,
+  })
       : image = null,
         imageWidth = null,
         imageHeight = null;
@@ -43,9 +63,14 @@ class InlineRun {
   const InlineRun.image(this.image, {this.imageWidth, this.imageHeight})
       : text = null,
         bold = false,
-        italic = false;
+        italic = false,
+        linkChapter = null,
+        linkOffset = null,
+        linkPath = null,
+        linkFragment = null;
 
   bool get isImage => image != null;
+  bool get isLink => linkChapter != null;
 
   String get plainText => text ?? '';
 
@@ -56,6 +81,10 @@ class InlineRun {
     bool? italic,
     int? imageWidth,
     int? imageHeight,
+    int? linkChapter,
+    int? linkOffset,
+    String? linkPath,
+    String? linkFragment,
   }) {
     return InlineRun(
       text: text ?? this.text,
@@ -64,6 +93,10 @@ class InlineRun {
       italic: italic ?? this.italic,
       imageWidth: imageWidth ?? this.imageWidth,
       imageHeight: imageHeight ?? this.imageHeight,
+      linkChapter: linkChapter ?? this.linkChapter,
+      linkOffset: linkOffset ?? this.linkOffset,
+      linkPath: linkPath ?? this.linkPath,
+      linkFragment: linkFragment ?? this.linkFragment,
     );
   }
 
@@ -79,6 +112,8 @@ class InlineRun {
       'text': text ?? '',
       if (bold) 'bold': true,
       if (italic) 'italic': true,
+      if (linkChapter != null) 'linkChapter': linkChapter,
+      if (linkChapter != null) 'linkOffset': linkOffset ?? 0,
     };
   }
 
@@ -95,6 +130,8 @@ class InlineRun {
       json['text'] as String? ?? '',
       bold: json['bold'] == true,
       italic: json['italic'] == true,
+      linkChapter: (json['linkChapter'] as num?)?.toInt(),
+      linkOffset: (json['linkOffset'] as num?)?.toInt(),
     );
   }
 }
@@ -142,6 +179,8 @@ class ContentBlock {
   }
 
   bool get hasImage => runs.any((r) => r.isImage);
+
+  bool get hasLink => runs.any((r) => r.isLink || r.linkPath != null);
 
   bool get isEmpty {
     if (kind == BlockKind.divider) return false;
@@ -331,6 +370,12 @@ class Chapter {
 
 /// 一本书的全部章节（持久化到 `books/<id>/chapters.json`）。
 class BookContent {
+  /// 当前解析器内容版本。旧版本缓存（没有该字段，视为 0）在打开 EPUB 时会自动升级。
+  static const int currentParserVersion = 2;
+
+  /// 生成这份内容的解析器版本。
+  final int parserVersion;
+
   final List<Chapter> chapters;
 
   /// 解析时给用户的提示（例如 TXT 未识别到章节、自动分段）。
@@ -342,7 +387,11 @@ class BookContent {
   /// 全书纯文本总长度（各章长度之和）。
   final int totalChars;
 
-  BookContent({required List<Chapter> chapters, this.splitNotice})
+  BookContent({
+    required List<Chapter> chapters,
+    this.splitNotice,
+    this.parserVersion = currentParserVersion,
+  })
       : chapters = List.unmodifiable(chapters),
         chapterCharCounts = List.unmodifiable(chapters.map((c) => c.plainText.length)),
         totalChars = chapters.fold<int>(0, (sum, c) => sum + c.plainText.length);
@@ -382,6 +431,7 @@ class BookContent {
   Map<String, dynamic> toJson() {
     return {
       'version': 1,
+      'parserVersion': parserVersion,
       if (splitNotice != null) 'splitNotice': splitNotice,
       'chapters': chapters.map((c) => c.toJson()).toList(growable: false),
     };
@@ -391,6 +441,7 @@ class BookContent {
     final rawChapters = (json['chapters'] as List?) ?? const [];
     return BookContent(
       splitNotice: json['splitNotice'] as String?,
+      parserVersion: (json['parserVersion'] as num?)?.toInt() ?? 0,
       chapters: rawChapters
           .whereType<Map>()
           .map((m) => Chapter.fromJson(Map<String, dynamic>.from(m)))

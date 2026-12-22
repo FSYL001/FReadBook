@@ -78,6 +78,18 @@ class SettingsService extends ChangeNotifier {
     _scheduleSave();
   }
 
+  /// 更新个人资料（昵称、简介）。
+  void updateProfile({String? nickname, String? bio}) {
+    final nextNickname = (nickname ?? _app.nickname).trim();
+    final nextBio = (bio ?? _app.bio).trim();
+    final safeNickname = nextNickname.isEmpty ? AppSettings.defaultNickname : nextNickname;
+    final safeBio = nextBio.isEmpty ? AppSettings.defaultBio : nextBio;
+    if (safeNickname == _app.nickname && safeBio == _app.bio) return;
+    _app = _app.copyWith(nickname: safeNickname, bio: safeBio);
+    notifyListeners();
+    _scheduleSave();
+  }
+
   // ---------------------------------------------------------------------------
   // 阅读设置
   // ---------------------------------------------------------------------------
@@ -144,7 +156,11 @@ class SettingsService extends ChangeNotifier {
   }
 
   void resetAllDefaults() {
-    _app = AppSettings(avatarPath: _app.avatarPath);
+    _app = AppSettings(
+      avatarPath: _app.avatarPath,
+      nickname: _app.nickname,
+      bio: _app.bio,
+    );
     _reader = const ReaderSettings();
     notifyListeners();
     _scheduleSave();

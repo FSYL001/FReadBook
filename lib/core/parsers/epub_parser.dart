@@ -101,6 +101,21 @@ class _DocumentBuild {
   });
 }
 
+/// 一章对应的原始文档范围（用于把书内链接解析到最终章节与偏移）。
+class _ChapterSource {
+  final String docPath;
+  final int startBlock;
+  final int endBlock;
+
+  const _ChapterSource({
+    required this.docPath,
+    required this.startBlock,
+    required this.endBlock,
+  });
+}
+
+typedef _LinkTarget = ({String path, String? fragment});
+
 /// EPUB 解析器。
 ///
 /// 优先使用书内目录；书内没有目录时返回 [EpubParseResult.needsSmartSplit] 为 true，
@@ -490,6 +505,45 @@ class EpubParser {
       return name;
     }
 
+    /// 解析书内链接：返回压缩包内目标文档路径与片段；外部链接/无效链接返回 null。
+    _LinkTarget? resolveLinkTarget(String docPath, String href) {
+      final raw = href.trim();
+      if (raw.isEmpty) return null;
+      final lower = raw.toLowerCase();
+      if (lower.startsWith('http://') ||
+          lower.startsWith('https://') ||
+          lower.startsWith('mailto:') ||
+          lower.startsWith('javascript:') ||
+          lower.startsWith('data:') ||
+          lower.startsWith('tel:') ||
+          lower.startsWith('ftp:') ||
+          lower.startsWith('//')) {
+        return null;
+      }
+      var pathPart = raw;
+      String? fragment;
+      final hash = raw.indexOf('#');
+      if (hash >= 0) {
+        pathPart = raw.substring(0, hash);
+        final f = raw.substring(hash + 1);
+        try {
+          fragment = Uri.decodeComponent(f);
+        } catch (_) {
+          fragment = f;
+        }
+      }
+      pathPart = pathPart.split('?').first.trim();
+      String targetPath;
+      if (pathPart.isEmpty) {
+        targetPath = docPath;
+      } else {
+        final baseDir = p.posix.dirname(docPath) == '.' ? '' : p.posix.dirname(docPath);
+        targetPath = resolvePath(baseDir, pathPart);
+      }
+      if (targetPath.isEmpty) return null;
+      return (path: targetPath, fragment: fragment == null || fragment.isEmpty ? null : fragment);
+    }
+
     final docBuilds = <_DocumentBuild>[];
     for (final item in spineItems) {
       final entry = findEntry(item.path);
@@ -506,6 +560,7 @@ class EpubParser {
         } else {
           final builder = _XHtmlBlockBuilder(
             imageResolver: (href) => resolveImage(item.path, href),
+            linkResolver: (href) => resolveLinkTarget(item.path, href),
           );
           blocks = builder.build(body);
           anchors = builder.anchorPositions;
@@ -525,25 +580,27 @@ class EpubParser {
 
     // 6. 生成章节
     final List<Chapter> chapters;
+    final chapterSources = <_ChapterSource>[];
     bool usedSmartSplit = false;
     String? splitNotice;
     final needsSmartSplit = !hasToc;
 
     if (hasToc) {
-      chapters = _buildChaptersFromToc(docBuilds, tocEntries, spineItems);
+      chapters = _buildChaptersFromToc(docBuilds, tocEntries, spineItems, chapterSources);
     } else if (smartSplit) {
       usedSmartSplit = true;
       final result = _smartSplitAll(docBuilds);
       chapters = result.chapters;
       splitNotice = result.notice;
     } else {
-      chapters = _buildDefaultDocuments(docBuilds);
+      chapters = _buildDefaultDocuments(docBuilds, chapterSources);
       splitNotice = '书内没有目录，未启用智能识别，已按原始文档分章。';
     }
 
-    final finalChapters = chapters.isEmpty
+    final rawChapters = chapters.isEmpty
         ? <Chapter>[Chapter(title: '正文', blocks: const [])]
         : chapters;
+    final finalChapters = _resolveChapterLinks(rawChapters, chapterSources, docBuilds);
 
     return EpubParseResult(
       title: title,
@@ -569,6 +626,7 @@ class EpubParser {
     List<_DocumentBuild> docs,
     List<_TocFlatEntry> entries,
     List<_ManifestItem> spineItems,
+    List<_ChapterSource> sources,
   ) {
     final chapters = <Chapter>[];
     final entriesByPath = <String, List<_TocFlatEntry>>{};
@@ -584,6 +642,11 @@ class EpubParser {
         chapters.add(Chapter(
           title: _firstHeadingTitle(blocks) ?? '第 ${chapters.length + 1} 章',
           blocks: blocks,
+        ));
+        sources.add(_ChapterSource(
+          docPath: doc.path,
+          startBlock: 0,
+          endBlock: doc.blocks.length,
         ));
         continue;
       }
@@ -619,6 +682,11 @@ class EpubParser {
           volumeTitle: docEntries.first.volumeTitle,
           blocks: doc.blocks,
         ));
+        sources.add(_ChapterSource(
+          docPath: doc.path,
+          startBlock: 0,
+          endBlock: doc.blocks.length,
+        ));
         continue;
       }
       // 去掉相同起点的重复项（保留靠后的、更具体的条目）
@@ -640,20 +708,139 @@ class EpubParser {
           volumeTitle: deduped[i].entry.volumeTitle,
           blocks: slice,
         ));
+        sources.add(_ChapterSource(
+          docPath: doc.path,
+          startBlock: start,
+          endBlock: end,
+        ));
       }
     }
     return chapters;
   }
 
   /// 没有目录且用户未启用智能识别：每个原始文档一章。
-  static List<Chapter> _buildDefaultDocuments(List<_DocumentBuild> docs) {
+  static List<Chapter> _buildDefaultDocuments(
+    List<_DocumentBuild> docs,
+    List<_ChapterSource> sources,
+  ) {
     final chapters = <Chapter>[];
     for (final doc in docs) {
       if (doc.blocks.isEmpty) continue;
       final title = _firstHeadingTitle(doc.blocks) ?? '第 ${chapters.length + 1} 章';
       chapters.add(Chapter(title: title, blocks: doc.blocks));
+      sources.add(_ChapterSource(
+        docPath: doc.path,
+        startBlock: 0,
+        endBlock: doc.blocks.length,
+      ));
     }
     return chapters;
+  }
+
+  /// 把解析阶段记录的书内链接（目标文档 + 片段）解析为「章节索引 + 章内字符偏移」。
+  ///
+  /// 无法解析的链接（目标文档不在正文/目录范围、外部链接等）会退化为普通文本。
+  static List<Chapter> _resolveChapterLinks(
+    List<Chapter> chapters,
+    List<_ChapterSource> sources,
+    List<_DocumentBuild> docs,
+  ) {
+    if (chapters.isEmpty) return chapters;
+    final docsByPath = <String, _DocumentBuild>{for (final d in docs) d.path: d};
+    final canResolve = sources.length == chapters.length;
+    final chaptersByPath = <String, List<int>>{};
+    if (canResolve) {
+      for (var i = 0; i < sources.length; i++) {
+        chaptersByPath.putIfAbsent(sources[i].docPath, () => []).add(i);
+      }
+    }
+    final result = <Chapter>[];
+    for (var ci = 0; ci < chapters.length; ci++) {
+      final chapter = chapters[ci];
+      var changed = false;
+      final newBlocks = <ContentBlock>[];
+      for (final block in chapter.blocks) {
+        if (!block.hasLink) {
+          newBlocks.add(block);
+          continue;
+        }
+        final newRuns = <InlineRun>[];
+        for (final run in block.runs) {
+          if (run.isImage || (run.linkPath == null && run.linkChapter == null)) {
+            newRuns.add(run);
+            continue;
+          }
+          if (run.linkChapter != null && run.linkPath == null) {
+            // 已经解析过的链接原样保留。
+            newRuns.add(run);
+            continue;
+          }
+          int? targetChapter;
+          var targetOffset = 0;
+          final linkPath = run.linkPath;
+          if (canResolve && linkPath != null) {
+            final candidates = chaptersByPath[linkPath];
+            if (candidates != null && candidates.isNotEmpty) {
+              targetChapter = candidates.first;
+              final fragment = run.linkFragment;
+              if (fragment != null) {
+                final doc = docsByPath[linkPath];
+                int? anchorBlock = doc?.anchorPositions[fragment];
+                if (anchorBlock == null && doc != null) {
+                  final lower = fragment.toLowerCase();
+                  for (final entry in doc.anchorPositions.entries) {
+                    if (entry.key.toLowerCase() == lower) {
+                      anchorBlock = entry.value;
+                      break;
+                    }
+                  }
+                }
+                if (anchorBlock != null) {
+                  for (final candidate in candidates) {
+                    final source = sources[candidate];
+                    if (anchorBlock >= source.startBlock && anchorBlock < source.endBlock) {
+                      targetChapter = candidate;
+                      final target = chapters[candidate];
+                      final localIndex = anchorBlock - source.startBlock;
+                      targetOffset = target.blocks.isEmpty
+                          ? 0
+                          : (localIndex >= target.blocks.length
+                              ? target.plainText.length
+                              : target.offsetForBlock(localIndex));
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          newRuns.add(InlineRun.text(
+            run.text ?? '',
+            bold: run.bold,
+            italic: run.italic,
+            linkChapter: targetChapter,
+            linkOffset: targetChapter == null ? null : targetOffset,
+          ));
+          changed = true;
+        }
+        newBlocks.add(ContentBlock(
+          kind: block.kind,
+          runs: newRuns,
+          level: block.level,
+          ordered: block.ordered,
+          anchor: block.anchor,
+          firstLineIndent: block.firstLineIndent,
+        ));
+      }
+      result.add(changed
+          ? Chapter(
+              title: chapter.title,
+              volumeTitle: chapter.volumeTitle,
+              blocks: newBlocks,
+            )
+          : chapter);
+    }
+    return result;
   }
 
   /// 从正文标题智能识别章节（无目录时用户选择启用）。
@@ -983,17 +1170,36 @@ class EpubParser {
 class _InlineStyle {
   final bool bold;
   final bool italic;
+  final String? linkPath;
+  final String? linkFragment;
 
-  const _InlineStyle({this.bold = false, this.italic = false});
+  const _InlineStyle({
+    this.bold = false,
+    this.italic = false,
+    this.linkPath,
+    this.linkFragment,
+  });
 
-  _InlineStyle copyWith({bool? bold, bool? italic}) =>
-      _InlineStyle(bold: bold ?? this.bold, italic: italic ?? this.italic);
+  _InlineStyle copyWith({bool? bold, bool? italic}) => _InlineStyle(
+        bold: bold ?? this.bold,
+        italic: italic ?? this.italic,
+        linkPath: linkPath,
+        linkFragment: linkFragment,
+      );
+
+  _InlineStyle withLink(String? path, String? fragment) => _InlineStyle(
+        bold: bold,
+        italic: italic,
+        linkPath: path,
+        linkFragment: fragment,
+      );
 }
 
 class _XHtmlBlockBuilder {
-  _XHtmlBlockBuilder({required this.imageResolver});
+  _XHtmlBlockBuilder({required this.imageResolver, required this.linkResolver});
 
   final String? Function(String href) imageResolver;
+  final _LinkTarget? Function(String href) linkResolver;
 
   final List<ContentBlock> blocks = [];
   final Map<String, int> anchorPositions = {};
@@ -1010,9 +1216,39 @@ class _XHtmlBlockBuilder {
   List<ContentBlock> build(dom.Element root) {
     _walk(root, const _InlineStyle());
     _flush();
-    return blocks
-        .where((b) => b.kind == BlockKind.divider || b.hasImage || b.text.trim().isNotEmpty)
-        .toList(growable: false);
+    final kept = <ContentBlock>[];
+    final indexMap = <int, int>{};
+    for (var i = 0; i < blocks.length; i++) {
+      final b = blocks[i];
+      if (b.kind == BlockKind.divider || b.hasImage || b.text.trim().isNotEmpty) {
+        indexMap[i] = kept.length;
+        kept.add(b);
+      }
+    }
+    // 锚点在 _walk 阶段按未过滤的 blocks 下标记录；这里换算成过滤后的下标，
+    // 否则遇到空段落时目录跳转/链接定位会偏移。
+    if (kept.length != blocks.length && anchorPositions.isNotEmpty) {
+      final remapped = <String, int>{};
+      for (final entry in anchorPositions.entries) {
+        final old = entry.value;
+        if (old >= blocks.length) {
+          remapped[entry.key] = kept.length;
+          continue;
+        }
+        int? idx;
+        for (var j = old; j < blocks.length; j++) {
+          if (indexMap.containsKey(j)) {
+            idx = indexMap[j];
+            break;
+          }
+        }
+        remapped[entry.key] = idx ?? kept.length;
+      }
+      anchorPositions
+        ..clear()
+        ..addAll(remapped);
+    }
+    return kept;
   }
 
   void _walk(dom.Node node, _InlineStyle style) {
@@ -1191,6 +1427,17 @@ class _XHtmlBlockBuilder {
       return;
     }
 
+    // 链接：记录目标文档路径与片段，解析成章节后统一换算成章节索引 + 偏移
+    if (tag == 'a') {
+      final href = el.attributes['href'];
+      final target = href == null ? null : linkResolver(href);
+      final nextStyle = style.withLink(target?.path, target?.fragment);
+      for (final child in el.nodes) {
+        _walk(child, nextStyle);
+      }
+      return;
+    }
+
     // 行内标签
     var nextStyle = style;
     var name = tag;
@@ -1198,7 +1445,7 @@ class _XHtmlBlockBuilder {
       nextStyle = style.copyWith(bold: true);
     } else if (const {'i', 'em', 'cite', 'var', 'dfn'}.contains(name)) {
       nextStyle = style.copyWith(italic: true);
-    } else if (name == 'span' || name == 'font' || const {'a', 'small', 'big', 'sub', 'sup', 'mark', 'code', 'kbd', 'samp', 'u', 's', 'del', 'ins', 'q', 'abbr'}.contains(name)) {
+    } else if (name == 'span' || name == 'font' || const {'small', 'big', 'sub', 'sup', 'mark', 'code', 'kbd', 'samp', 'u', 's', 'del', 'ins', 'q', 'abbr'}.contains(name)) {
       final inlineStyle = (el.attributes['style'] ?? '').toLowerCase();
       if (inlineStyle.contains('font-weight') &&
           (inlineStyle.contains('bold') || RegExp(r'font-weight\s*:\s*[6-9]00').hasMatch(inlineStyle))) {
@@ -1375,13 +1622,28 @@ class _XHtmlBlockBuilder {
     if (text.isEmpty) return;
     if (_runs.isNotEmpty) {
       final last = _runs.last;
-      if (!last.isImage && last.bold == style.bold && last.italic == style.italic) {
-        _runs[_runs.length - 1] =
-            InlineRun.text('${last.text ?? ''}$text', bold: style.bold, italic: style.italic);
+      if (!last.isImage &&
+          last.bold == style.bold &&
+          last.italic == style.italic &&
+          last.linkPath == style.linkPath &&
+          last.linkFragment == style.linkFragment) {
+        _runs[_runs.length - 1] = InlineRun.text(
+          '${last.text ?? ''}$text',
+          bold: style.bold,
+          italic: style.italic,
+          linkPath: style.linkPath,
+          linkFragment: style.linkFragment,
+        );
         return;
       }
     }
-    _runs.add(InlineRun.text(text, bold: style.bold, italic: style.italic));
+    _runs.add(InlineRun.text(
+      text,
+      bold: style.bold,
+      italic: style.italic,
+      linkPath: style.linkPath,
+      linkFragment: style.linkFragment,
+    ));
   }
 
   void _flush({
@@ -1403,7 +1665,15 @@ class _XHtmlBlockBuilder {
       } else {
         final t = run.text ?? '';
         if (t.isNotEmpty) {
-          cleaned.add(InlineRun.text(t, bold: run.bold, italic: run.italic));
+          cleaned.add(InlineRun.text(
+            t,
+            bold: run.bold,
+            italic: run.italic,
+            linkPath: run.linkPath,
+            linkFragment: run.linkFragment,
+            linkChapter: run.linkChapter,
+            linkOffset: run.linkOffset,
+          ));
         }
       }
     }
@@ -1420,6 +1690,10 @@ class _XHtmlBlockBuilder {
         (cleaned[0].text ?? '').replaceFirst(RegExp(r'^[ \t\n\r]+'), ''),
         bold: cleaned[0].bold,
         italic: cleaned[0].italic,
+        linkPath: cleaned[0].linkPath,
+        linkFragment: cleaned[0].linkFragment,
+        linkChapter: cleaned[0].linkChapter,
+        linkOffset: cleaned[0].linkOffset,
       );
     }
     if (!cleaned.last.isImage) {
@@ -1427,6 +1701,10 @@ class _XHtmlBlockBuilder {
         (cleaned.last.text ?? '').replaceFirst(RegExp(r'[ \t\n\r]+$'), ''),
         bold: cleaned.last.bold,
         italic: cleaned.last.italic,
+        linkPath: cleaned.last.linkPath,
+        linkFragment: cleaned.last.linkFragment,
+        linkChapter: cleaned.last.linkChapter,
+        linkOffset: cleaned.last.linkOffset,
       );
     }
     final finalRuns = cleaned.where((r) => r.isImage || (r.text ?? '').isNotEmpty).toList();

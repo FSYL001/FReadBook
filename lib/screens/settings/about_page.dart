@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_config.dart';
 import '../../widgets/common.dart';
@@ -37,31 +38,43 @@ class AboutPage extends StatelessWidget {
             child: Column(
               children: [
                 Container(
-                  width: 72,
-                  height: 72,
+                  width: 88,
+                  height: 88,
                   decoration: BoxDecoration(
                     color: Color.alphaBlend(
                       scheme.primary.withValues(alpha: 0.12),
                       scheme.surface,
                     ),
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(22),
                   ),
-                  child: Icon(Icons.menu_book_outlined, size: 34, color: scheme.primary),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.asset(
+                    'assets/icon/app_icon.png',
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Icon(
+                      Icons.menu_book_outlined,
+                      size: 40,
+                      color: scheme.primary,
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 12),
-                Text(AppConfig.appName, style: theme.textTheme.headlineSmall),
+                Text(
+                  AppConfig.appName,
+                  style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
                 const SizedBox(height: 4),
                 Text(
-                  '版本 ${AppConfig.version}',
-                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  '${AppConfig.appNameZh} · ${AppConfig.tagline}',
+                  style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 4),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    '简洁的本地 TXT / EPUB 小说阅读器，支持 Windows 与 Android。',
+                    '版本 ${AppConfig.version} · 支持 Windows 与 Android',
                     textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
               ],
@@ -69,11 +82,34 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 24),
           SettingsGroup(
+            title: '作者与链接',
+            children: [
+              SettingsTile(
+                leadingIcon: Icons.brush_outlined,
+                title: '作者',
+                subtitle: AppConfig.authorNames,
+                showChevron: false,
+              ),
+              SettingsTile(
+                leadingIcon: Icons.public,
+                title: '官网',
+                subtitle: AppConfig.website,
+                onTap: () => _openLink(context, AppConfig.website),
+              ),
+              SettingsTile(
+                leadingIcon: Icons.rss_feed_outlined,
+                title: '作者博客',
+                subtitle: AppConfig.authorBlog,
+                onTap: () => _openLink(context, AppConfig.authorBlog),
+              ),
+            ],
+          ),
+          SettingsGroup(
             title: '应用信息',
             children: [
               SettingsTile(
                 title: '应用名称',
-                trailing: ValueLabel(AppConfig.appName),
+                trailing: ValueLabel(AppConfig.displayName),
                 showChevron: false,
               ),
               SettingsTile(
@@ -118,6 +154,25 @@ class AboutPage extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _openLink(BuildContext context, String address) async {
+    final uri = Uri.parse('https://$address');
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!context.mounted) return;
+      if (!ok) {
+        await Clipboard.setData(ClipboardData(text: address));
+        if (context.mounted) {
+          showAppSnack(context, '无法打开浏览器，已复制地址：$address');
+        }
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: address));
+      if (context.mounted) {
+        showAppSnack(context, '无法打开浏览器，已复制地址：$address');
+      }
+    }
   }
 
   Future<void> _showLicense(BuildContext context, _FontLicense font) {

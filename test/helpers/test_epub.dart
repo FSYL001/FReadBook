@@ -13,6 +13,7 @@ Uint8List buildEpubFixture({
   bool includeToc = true,
   bool useNcx = false,
   bool useHeadings = true,
+  bool withLinks = false,
   String title = '测试之书',
   String author = '测试作者',
   String description = '一段简介',
@@ -43,10 +44,14 @@ Uint8List buildEpubFixture({
       '<head><title>t</title><link rel="stylesheet" type="text/css" href="../styles/style.css"/>'
       '<style>p { color: red; }</style></head><body>$body</body></html>';
 
-  final ch1Body = useHeadings
+  final ch1Base = useHeadings
       ? '<h1>第一章 初见</h1><p>第一段有<strong>粗体</strong>和<em>斜体</em>文字。</p>'
           '<p>第二段 &amp; 特殊&lt;符号&gt;。</p>'
       : '<p>普通段落一。</p><p>普通段落二。</p>';
+  final ch1Body = withLinks
+      ? '$ch1Base<p><a href="ch2.xhtml#sec2">跳到第二章锚点</a></p>'
+          '<p><a href="ch3.xhtml">跳到第三章</a></p>'
+      : ch1Base;
   final ch2Body = useHeadings
       ? '<h2>第二章 图片</h2><p>开头的文字。</p><p id="sec2">锚点之后的文字。</p>'
           '<p><img src="../images/pic.png" alt="插图"/></p>'

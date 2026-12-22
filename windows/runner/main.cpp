@@ -27,8 +27,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1180, 820);
-  // Window title: "Yue Du" (Unicode escapes keep this source file ASCII-only).
-  if (!window.Create(L"\u9605\u8BFB", origin, size)) {
+  // Window title: "Fread · 风月" (Unicode escapes keep this source file ASCII-only).
+  if (!window.Create(L"Fread \u00B7 \u98CE\u6708", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

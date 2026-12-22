@@ -23,7 +23,7 @@ class BookmarkSeed {
   });
 }
 
-/// 书签与笔记面板。
+/// 书签、笔记与段评面板。
 Future<void> showBookmarkNoteSheet(
   BuildContext context, {
   required String bookId,
@@ -55,7 +55,7 @@ class _BookmarkNoteSheet extends StatefulWidget {
 }
 
 class _BookmarkNoteSheetState extends State<_BookmarkNoteSheet> {
-  bool _showNotes = false;
+  int _tab = 0; // 0 书签 / 1 笔记 / 2 段评
 
   void _jump(BuildContext context, int chapterIndex, int charOffset) {
     Navigator.of(context).pop();
@@ -100,6 +100,22 @@ class _BookmarkNoteSheetState extends State<_BookmarkNoteSheet> {
     library.removeNote(widget.bookId, note.id);
   }
 
+  Future<void> _deleteParagraphComment(
+    BuildContext context,
+    LibraryService library,
+    ParagraphComment comment,
+  ) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: '删除这条段评？',
+      message: '章节：${comment.chapterTitle}\n段评：${comment.content}',
+      confirmText: '删除',
+      destructive: true,
+    );
+    if (!confirmed) return;
+    library.removeParagraphComment(widget.bookId, comment.id);
+  }
+
   @override
   Widget build(BuildContext context) {
     final library = context.watch<LibraryService>();
@@ -109,6 +125,9 @@ class _BookmarkNoteSheetState extends State<_BookmarkNoteSheet> {
     final maxHeight = math.min(MediaQuery.sizeOf(context).height * 0.68, 560.0);
     final bookmarks = book == null ? const <Bookmark>[] : [...book.bookmarks]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     final notes = book == null ? const <Note>[] : [...book.notes]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final comments = book == null
+        ? const <ParagraphComment>[]
+        : [...book.paragraphComments]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return SafeArea(
       top: false,
       child: SizedBox(
@@ -117,30 +136,43 @@ class _BookmarkNoteSheetState extends State<_BookmarkNoteSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 16, 6),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(20, 4, 16, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('书签与笔记', style: theme.textTheme.titleMedium),
-                  const Spacer(),
-                  _SheetTab(
-                    label: '书签 ${bookmarks.length}',
-                    selected: !_showNotes,
-                    onTap: () => setState(() => _showNotes = false),
-                  ),
-                  const SizedBox(width: 6),
-                  _SheetTab(
-                    label: '笔记 ${notes.length}',
-                    selected: _showNotes,
-                    onTap: () => setState(() => _showNotes = true),
+                  Text('书签 · 笔记 · 段评', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      _SheetTab(
+                        label: '书签 ${bookmarks.length}',
+                        selected: _tab == 0,
+                        onTap: () => setState(() => _tab = 0),
+                      ),
+                      const SizedBox(width: 6),
+                      _SheetTab(
+                        label: '笔记 ${notes.length}',
+                        selected: _tab == 1,
+                        onTap: () => setState(() => _tab = 1),
+                      ),
+                      const SizedBox(width: 6),
+                      _SheetTab(
+                        label: '段评 ${comments.length}',
+                        selected: _tab == 2,
+                        onTap: () => setState(() => _tab = 2),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 2),
             Expanded(
-              child: _showNotes
-                  ? _buildNotes(context, library, notes, theme, scheme)
-                  : _buildBookmarks(context, library, bookmarks, theme, scheme),
+              child: switch (_tab) {
+                0 => _buildBookmarks(context, library, bookmarks, theme, scheme),
+                1 => _buildNotes(context, library, notes, theme, scheme),
+                _ => _buildParagraphComments(context, library, comments, theme, scheme),
+              },
             ),
           ],
         ),
@@ -224,6 +256,39 @@ class _BookmarkNoteSheetState extends State<_BookmarkNoteSheet> {
           quote: n.selectedText,
           subtitle: n.content,
           footer: formatDateTime(n.createdAt),
+          showQuote: true,
+        );
+      },
+    );
+  }
+
+  Widget _buildParagraphComments(
+    BuildContext context,
+    LibraryService library,
+    List<ParagraphComment> comments,
+    ThemeData theme,
+    ColorScheme scheme,
+  ) {
+    if (comments.isEmpty) {
+      return const EmptyState(
+        icon: Icons.chat_bubble_outline,
+        title: '还没有段评',
+        message: '选中正文文字，在弹出的菜单里点「段评」，写下你的评价或随想。',
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 16),
+      itemCount: comments.length,
+      separatorBuilder: (_, __) => const Divider(height: 1, indent: 12, endIndent: 12),
+      itemBuilder: (context, index) {
+        final c = comments[index];
+        return _ListRow(
+          onTap: () => _jump(context, c.chapterIndex, c.charOffset),
+          onDelete: () => _deleteParagraphComment(context, library, c),
+          title: c.chapterTitle.isEmpty ? '第 ${c.chapterIndex + 1} 章' : c.chapterTitle,
+          quote: c.paragraphText,
+          subtitle: c.content,
+          footer: formatDateTime(c.createdAt),
           showQuote: true,
         );
       },

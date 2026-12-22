@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "FreadBook" "\0"
-            VALUE "FileDescription", "阅读 - 本地小说阅读器" "\0"
+            VALUE "FileDescription", "Fread 风月 - 本地小说阅读器" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "NovelReader" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 NovelReader. All rights reserved." "\0"
             VALUE "OriginalFilename", "NovelReader.exe" "\0"
-            VALUE "ProductName", "阅读" "\0"
+            VALUE "ProductName", "Fread 风月" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

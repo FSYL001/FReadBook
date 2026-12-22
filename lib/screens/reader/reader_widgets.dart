@@ -91,17 +91,32 @@ class _SelectionButton extends StatelessWidget {
 }
 
 /// 笔记编辑弹窗：上方显示选中的原文，下方输入笔记内容；内容不能为空。
-Future<String?> showNoteEditorDialog(BuildContext context, String selectedText) {
+Future<String?> showNoteEditorDialog(
+  BuildContext context,
+  String selectedText, {
+  String title = '添加笔记',
+  String hintText = '写下你的想法…',
+}) {
   return showDialog<String>(
     context: context,
-    builder: (ctx) => _NoteEditorDialog(selectedText: selectedText),
+    builder: (ctx) => _NoteEditorDialog(
+      selectedText: selectedText,
+      title: title,
+      hintText: hintText,
+    ),
   );
 }
 
 class _NoteEditorDialog extends StatefulWidget {
   final String selectedText;
+  final String title;
+  final String hintText;
 
-  const _NoteEditorDialog({required this.selectedText});
+  const _NoteEditorDialog({
+    required this.selectedText,
+    required this.title,
+    required this.hintText,
+  });
 
   @override
   State<_NoteEditorDialog> createState() => _NoteEditorDialogState();
@@ -132,7 +147,7 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
     final quote = widget.selectedText.trim();
     final shownQuote = quote.length > 140 ? '${quote.substring(0, 140)}…' : quote;
     return AlertDialog(
-      title: const Text('添加笔记'),
+      title: Text(widget.title),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -166,7 +181,7 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
                 if (_error != null) setState(() => _error = null);
               },
               decoration: InputDecoration(
-                hintText: '写下你的想法…',
+                hintText: widget.hintText,
                 errorText: _error,
                 counterText: '',
               ),

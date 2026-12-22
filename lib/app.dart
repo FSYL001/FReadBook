@@ -39,7 +39,7 @@ class _ReadingAppState extends State<ReadingApp> {
       child: Consumer<SettingsService>(
         builder: (context, settings, _) {
           return MaterialApp(
-            title: AppConfig.appName,
+            title: AppConfig.displayName,
             debugShowCheckedModeBanner: false,
             navigatorKey: _navigatorKey,
             theme: AppTheme.light(settings.app.themeColor),
