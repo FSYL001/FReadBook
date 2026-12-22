@@ -1,0 +1,60 @@
+name: novelreader
+description: "本地 TXT / EPUB 小说阅读器（Windows + Android）"
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  provider: ^6.1.6
+  path_provider: ^2.1.7
+  path: ^1.9.1
+  file_picker: ^13.6.3
+  archive: ^4.7.1
+  xml: ^7.2.0
+  html: ^0.15.8
+  share_plus: ^13.3.1
+  battery_plus: ^7.1.2
+  package_info_plus: ^10.2.2
+  crypto: ^3.0.8
+  chinese_codec: ^0.1.4
+  scrollable_positioned_list: ^0.3.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/fonts/licenses/
+
+  fonts:
+    # 思源宋体（Noto Serif SC，SIL OFL 1.1）
+    - family: NotoSerifSC
+      fonts:
+        - asset: assets/fonts/NotoSerifSC-Variable.ttf
+    # 思源黑体（Noto Sans SC，SIL OFL 1.1）
+    - family: NotoSansSC
+      fonts:
+        - asset: assets/fonts/NotoSansSC-Variable.ttf
+    # 霞鹜文楷（LXGW WenKai，SIL OFL 1.1）
+    - family: LXGWWenKai
+      fonts:
+        - asset: assets/fonts/LXGWWenKai-Regular.ttf
+    # Literata（英文字体，SIL OFL 1.1）
+    - family: Literata
+      fonts:
+        - asset: assets/fonts/Literata-Variable.ttf
+    # Inter（英文字体，SIL OFL 1.1）
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Variable.ttf
