@@ -8,6 +8,7 @@
 - 作者：风神翼龙 / FSYL001 / 纯白蒲公英
 - 官网：`fread.fsyl001.sbs`　作者博客：`link.fsyl001.sbs`
 - GitHub 仓库：`https://github.com/FSYL001/FReadBook`
+- 发布页：`https://github.com/FSYL001/FReadBook/releases`（可下载 Windows 压缩包与 Android APK）
 
 ---
 
@@ -18,6 +19,7 @@
 1. 打开项目目录下的 `dist` 文件夹：
    - 直接运行：`dist\Fread-Windows-x64\Fread.exe`
    - 或把 `dist\Fread-Windows-x64.zip` 发给别人，解压后双击 `Fread.exe`
+   - 也可以从 GitHub Releases 下载 `Fread-Windows-x64.zip`
 2. 整个文件夹要一起保留：`Fread.exe`、旁边的 `.dll`、`data`、`plugins` 文件夹缺一不可，不要只复制 exe。
 3. 首次运行如果 Windows 弹出安全提醒，选择“仍要运行”即可。
 4. 你的书保存在：
@@ -29,7 +31,7 @@
 
 ### Android
 
-1. 安装包：`dist\Fread-v1.0.0.0-android.apk`
+1. 安装包：`dist\Fread-v1.0.0.0-android.apk`，或从 GitHub Releases 下载 `Fread-v1.0.0.0-android.apk`
 2. 系统要求：**Android 8.0（API 26）及以上**。
 3. 手机上如果提示“未知来源”，请在系统设置里允许当前安装器安装未知应用。
 4. 这个 APK 使用调试证书签名，仅适合自己安装使用；如果要上架应用商店，需要换成正式签名。
