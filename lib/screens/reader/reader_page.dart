@@ -1,0 +1,1564 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:battery_plus/battery_plus.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../core/app_config.dart';
+import '../../core/reader/paginator.dart';
+import '../../core/reader/reader_typography.dart';
+import '../../core/utils/format.dart';
+import '../../core/utils/image_dimensions.dart';
+import '../../models/chapter.dart';
+import '../../models/reading_settings.dart';
+import '../../services/app_services.dart';
+import '../../services/library_service.dart';
+import '../../services/settings_service.dart';
+import '../../widgets/common.dart';
+import 'bookmark_note_sheet.dart';
+import 'catalog_sheet.dart';
+import 'reader_settings_panel.dart';
+import 'reader_widgets.dart';
+import 'search_page.dart';
+
+/// 阅读页。
+///
+/// 设计要点：
+/// - 滚动模式用 ScrollablePositionedList（可精确跳到任意段落）；
+/// - 无动画 / 平移模式用分页算法把章节切成页面（整行不裁断），PageView 负责翻页；
+/// - 点屏幕中间切换上下菜单，菜单 5 秒无操作自动隐藏；分页模式左右区域点按翻页；
+/// - 系统返回（Android 返回键 / Windows ESC）必须 2 秒内按 3 次才退出到书架；
+/// - 长按选字弹出「复制 / 分享 / 笔记」圆角菜单，并预留扩展位置；
+/// - 阅读进度、阅读时长自动累计并持久化。
+class ReaderPage extends StatefulWidget {
+  final String bookId;
+
+  const ReaderPage({super.key, required this.bookId});
+
+  @override
+  State<ReaderPage> createState() => _ReaderPageState();
+}
+
+class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
+  late final LibraryService _library;
+  late final AppServices _services;
+
+  BookContent? _content;
+  bool _loading = true;
+  String? _loadError;
+
+  int _chapterIndex = 0;
+  int _currentCharOffset = 0;
+  double _currentChapterProgress = 0;
+  final ValueNotifier<double> _progressNotifier = ValueNotifier<double>(0);
+
+  // 滚动模式
+  final ItemScrollController _scrollController = ItemScrollController();
+  final ItemPositionsListener _positionsListener = ItemPositionsListener.create();
+  int _scrollResetCounter = 0;
+  int _scrollInitialIndex = 0;
+  double _scrollInitialAlignment = 0;
+  bool _scrollListenerAttached = false;
+  bool _scrollAtBottom = false;
+
+  // 分页模式
+  List<PagedPage> _pages = const [];
+  String _paginationKey = '';
+  PageController? _pageController;
+  int _pageIndex = 0;
+  final Map<String, ({int width, int height})> _imageSizes = {};
+  int _imageDimVersion = 0;
+  bool _loadingImageDims = false;
+  PageTurnMode? _lastPageMode;
+
+  // 菜单
+  bool _menuVisible = false;
+  bool _settingsOpen = false;
+  Timer? _menuTimer;
+
+  // 返回防误触
+  final List<DateTime> _backPresses = [];
+  bool _allowPop = false;
+  bool _exiting = false;
+
+  // 计时 / 保存
+  Timer? _saveTimer;
+  Timer? _clockTimer;
+  Timer? _readingTimer;
+  int _pendingMs = 0;
+  DateTime? _lastTick;
+  AppLifecycleState _lifecycle = AppLifecycleState.resumed;
+  final ValueNotifier<String> _statusText = ValueNotifier<String>('');
+  bool _statusFetching = false;
+
+  // 触摸手势
+  int? _activePointer;
+  Offset? _downPos;
+  DateTime? _downTime;
+  bool _multiTouch = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _library = context.read<LibraryService>();
+    _services = context.read<AppServices>();
+    _lastTick = DateTime.now();
+    _readingTimer = Timer.periodic(const Duration(seconds: 1), (_) => _onReadingTick());
+    _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) => _refreshStatus());
+    _refreshStatus();
+    unawaited(_loadBook());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _menuTimer?.cancel();
+    _saveTimer?.cancel();
+    _clockTimer?.cancel();
+    _readingTimer?.cancel();
+    if (_scrollListenerAttached) {
+      _positionsListener.itemPositions.removeListener(_onScrollPositions);
+    }
+    if (_content != null) {
+      // 不能在 dispose 期间直接 notifyListeners（此时界面树已锁定）。
+      // 把最后一次进度与阅读时长的落库推迟到 microtask。
+      final library = _library;
+      final bookId = widget.bookId;
+      final pendingMs = _pendingMs;
+      final chapterIndex = _chapterIndex;
+      final charOffset = _currentCharOffset;
+      final chapterProgress = _currentChapterProgress;
+      _pendingMs = 0;
+      scheduleMicrotask(() {
+        library.updateProgress(
+          bookId,
+          chapterIndex: chapterIndex,
+          charOffset: charOffset,
+          chapterProgress: chapterProgress,
+          persistNow: true,
+        );
+        final seconds = pendingMs ~/ 1000;
+        if (seconds > 0) library.addReadingTime(bookId, seconds);
+        unawaited(library.flush());
+      });
+    }
+    _pageController?.dispose();
+    _progressNotifier.dispose();
+    _statusText.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycle = state;
+    if (state == AppLifecycleState.resumed) {
+      _lastTick = DateTime.now();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _flushReadingTime();
+      _saveProgress(persistNow: true);
+      unawaited(_library.flush());
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 加载与进度
+  // ---------------------------------------------------------------------------
+
+  Future<void> _loadBook() async {
+    final book = _library.byId(widget.bookId);
+    if (book == null) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadError = '这本书已不在书库中，无法打开。';
+        });
+      }
+      return;
+    }
+    try {
+      final content = await _library.loadContent(book);
+      if (!mounted) return;
+      if (content.chapters.isEmpty) {
+        setState(() {
+          _loading = false;
+          _loadError = '这本书没有可阅读的章节。';
+        });
+        return;
+      }
+      final ci = book.currentChapter.clamp(0, content.chapters.length - 1);
+      final chapter = content.chapters[ci];
+      final offset = book.currentOffset.clamp(0, chapter.plainText.length);
+      final blockIndex = chapter.blockIndexForOffset(offset);
+      _content = content;
+      _chapterIndex = ci;
+      _currentCharOffset = offset;
+      _currentChapterProgress = chapter.plainText.isEmpty ? 0 : offset / chapter.plainText.length;
+      _scrollInitialIndex = blockIndex < 0 ? 0 : blockIndex;
+      _scrollInitialAlignment = 0.0;
+      _scrollResetCounter = 0;
+      _progressNotifier.value = content.progressOf(ci, offset);
+      if (!_scrollListenerAttached) {
+        _positionsListener.itemPositions.addListener(_onScrollPositions);
+        _scrollListenerAttached = true;
+      }
+      setState(() => _loading = false);
+      _lastTick = DateTime.now();
+      unawaited(_ensureImageDims());
+      // 更新最近阅读时间
+      _library.updateProgress(
+        widget.bookId,
+        chapterIndex: ci,
+        charOffset: offset,
+        chapterProgress: _currentChapterProgress,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadError = e is FormatException ? e.message : '加载书籍失败：$e';
+      });
+    }
+  }
+
+  void _onReadingTick() {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final route = ModalRoute.of(context);
+    final active = _lifecycle == AppLifecycleState.resumed && (route?.isCurrent ?? false);
+    if (active && _lastTick != null) {
+      final delta = now.difference(_lastTick!).inMilliseconds;
+      if (delta > 0 && delta < 10000) _pendingMs += delta;
+      if (_pendingMs >= 15000) _flushReadingTime();
+    }
+    _lastTick = now;
+  }
+
+  void _flushReadingTime() {
+    final seconds = _pendingMs ~/ 1000;
+    if (seconds <= 0) return;
+    _pendingMs -= seconds * 1000;
+    _library.addReadingTime(widget.bookId, seconds);
+  }
+
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 800), () {
+      _saveProgress();
+    });
+  }
+
+  void _saveProgress({bool persistNow = false}) {
+    if (_content == null) return;
+    _library.updateProgress(
+      widget.bookId,
+      chapterIndex: _chapterIndex,
+      charOffset: _currentCharOffset,
+      chapterProgress: _currentChapterProgress,
+      persistNow: persistNow,
+    );
+  }
+
+  void _syncProgressNotifier() {
+    final content = _content;
+    if (content == null) return;
+    final value = content.progressOf(_chapterIndex, _currentCharOffset);
+    if ((_progressNotifier.value - value).abs() > 0.00001) {
+      _progressNotifier.value = value.clamp(0.0, 1.0);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 状态栏（时间 / 电量）
+  // ---------------------------------------------------------------------------
+
+  Future<void> _refreshStatus() async {
+    if (_statusFetching) return;
+    _statusFetching = true;
+    try {
+      final now = DateTime.now();
+      final time = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+      var text = time;
+      if (Platform.isAndroid) {
+        try {
+          final level = await Battery().batteryLevel;
+          text = '$level%  $time';
+        } catch (_) {
+          text = time;
+        }
+      }
+      if (mounted) _statusText.value = text;
+    } finally {
+      _statusFetching = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 菜单显示/隐藏
+  // ---------------------------------------------------------------------------
+
+  void _showMenu() {
+    if (!mounted) return;
+    setState(() {
+      _menuVisible = true;
+      _settingsOpen = false;
+    });
+    _restartMenuTimer();
+  }
+
+  void _hideMenu() {
+    _menuTimer?.cancel();
+    _menuTimer = null;
+    if (_menuVisible || _settingsOpen) {
+      setState(() {
+        _menuVisible = false;
+        _settingsOpen = false;
+      });
+    }
+  }
+
+  void _restartMenuTimer() {
+    _menuTimer?.cancel();
+    _menuTimer = null;
+    if (!_menuVisible || _settingsOpen) return;
+    _menuTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted && _menuVisible && !_settingsOpen) _hideMenu();
+    });
+  }
+
+  void _toggleSettingsPanel() {
+    setState(() => _settingsOpen = !_settingsOpen);
+    if (_settingsOpen) {
+      _menuTimer?.cancel();
+      _menuTimer = null;
+    } else {
+      _restartMenuTimer();
+    }
+  }
+
+  void _showReaderSnack(String text) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        content: Text(text),
+        duration: const Duration(milliseconds: 900),
+      ));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 点击 / 滑动 / 翻页
+  // ---------------------------------------------------------------------------
+
+  void _onPointerDown(PointerDownEvent e) {
+    if (_activePointer == null) {
+      _activePointer = e.pointer;
+      _downPos = e.localPosition;
+      _downTime = DateTime.now();
+      _multiTouch = false;
+    } else if (e.pointer != _activePointer) {
+      _multiTouch = true;
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent e, double layoutWidth) {
+    if (e.pointer != _activePointer) return;
+    final pos = _downPos;
+    final time = _downTime;
+    _activePointer = null;
+    _downPos = null;
+    _downTime = null;
+    if (pos == null || time == null || _multiTouch) return;
+    final dx = e.localPosition.dx - pos.dx;
+    final dy = e.localPosition.dy - pos.dy;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    final elapsed = DateTime.now().difference(time).inMilliseconds;
+    if (dist < 14 && elapsed < 450) {
+      _handleTap(e.localPosition, layoutWidth);
+      return;
+    }
+    if (_content == null) return;
+    final settings = context.read<SettingsService>().reader;
+    if (settings.pageTurnMode != PageTurnMode.scroll &&
+        dx.abs() > 56 &&
+        dx.abs() > dy.abs() * 1.4 &&
+        elapsed < 600) {
+      _turnPage(dx < 0 ? 1 : -1);
+      if (_menuVisible) _restartMenuTimer();
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    if (e.pointer == _activePointer) {
+      _activePointer = null;
+      _downPos = null;
+      _downTime = null;
+      _multiTouch = false;
+    }
+  }
+
+  void _handleTap(Offset localPos, double layoutWidth) {
+    if (_content == null) return;
+    final settings = context.read<SettingsService>().reader;
+    if (_menuVisible) {
+      if (settings.pageTurnMode == PageTurnMode.scroll) {
+        _hideMenu();
+        return;
+      }
+      final ratio = layoutWidth <= 0 ? 0.5 : (localPos.dx / layoutWidth).clamp(0.0, 1.0);
+      if (ratio < 0.3) {
+        _turnPage(-1);
+        _restartMenuTimer();
+      } else if (ratio > 0.7) {
+        _turnPage(1);
+        _restartMenuTimer();
+      } else {
+        _hideMenu();
+      }
+      return;
+    }
+    if (settings.pageTurnMode == PageTurnMode.scroll) {
+      _showMenu();
+      return;
+    }
+    final ratio = layoutWidth <= 0 ? 0.5 : (localPos.dx / layoutWidth).clamp(0.0, 1.0);
+    if (ratio < 0.3) {
+      _turnPage(-1);
+    } else if (ratio > 0.7) {
+      _turnPage(1);
+    } else {
+      _showMenu();
+    }
+  }
+
+  void _turnPage(int delta) {
+    final content = _content;
+    if (content == null || _pages.isEmpty) return;
+    final settings = context.read<SettingsService>().reader;
+    if (settings.pageTurnMode == PageTurnMode.scroll) return;
+    final target = _pageIndex + delta;
+    if (target < 0) {
+      if (_chapterIndex > 0) {
+        _goToChapter(_chapterIndex - 1, toEnd: true);
+      } else {
+        _showReaderSnack('已经是第一页了');
+      }
+      return;
+    }
+    if (target >= _pages.length) {
+      if (_chapterIndex < content.chapters.length - 1) {
+        _goToChapter(_chapterIndex + 1, offset: 0);
+      } else {
+        _showReaderSnack('已经是最后一页了');
+      }
+      return;
+    }
+    final controller = _pageController;
+    if (controller == null || !controller.hasClients) {
+      _applyPagedPosition(target);
+      return;
+    }
+    _applyPagedPosition(target);
+    if (settings.pageTurnMode == PageTurnMode.slide) {
+      controller.animateToPage(
+        target,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      controller.jumpToPage(target);
+    }
+  }
+
+  void _applyPagedPosition(int index) {
+    final content = _content;
+    if (content == null || index < 0 || index >= _pages.length) return;
+    final chapter = content.chapters[_chapterIndex];
+    _pageIndex = index;
+    final offset = _pages[index].startCharOffset.clamp(0, chapter.plainText.length);
+    _currentCharOffset = offset;
+    _currentChapterProgress = chapter.plainText.isEmpty
+        ? 0
+        : (offset / chapter.plainText.length).clamp(0.0, 1.0);
+    _syncProgressNotifier();
+  }
+
+  void _onPageChanged(int index) {
+    if (index < 0 || index >= _pages.length) return;
+    _applyPagedPosition(index);
+    _scheduleSave();
+  }
+
+  void _goToChapter(int index, {int offset = 0, bool toEnd = false}) {
+    final content = _content;
+    if (content == null || content.chapters.isEmpty) return;
+    final target = index.clamp(0, content.chapters.length - 1);
+    final chapter = content.chapters[target];
+    final targetOffset = (toEnd ? chapter.plainText.length : offset).clamp(0, chapter.plainText.length);
+    final blockIdx = chapter.blockIndexForOffset(targetOffset);
+    _saveProgress();
+    _scrollResetCounter++;
+    _scrollInitialIndex = chapter.blocks.isEmpty ? 0 : blockIdx.clamp(0, chapter.blocks.length - 1);
+    _scrollInitialAlignment = 0.0;
+    _scrollAtBottom = false;
+    _paginationKey = '';
+    setState(() {
+      _chapterIndex = target;
+      _currentCharOffset = targetOffset;
+      _currentChapterProgress = chapter.plainText.isEmpty ? 0 : targetOffset / chapter.plainText.length;
+    });
+    _syncProgressNotifier();
+    _scheduleSave();
+    unawaited(_ensureImageDims());
+  }
+
+  void _seekProgress(double value) {
+    final content = _content;
+    if (content == null) return;
+    final loc = content.locateProgress(value.clamp(0.0, 1.0));
+    _goToChapter(loc.chapterIndex, offset: loc.charOffset);
+    if (_menuVisible) _restartMenuTimer();
+  }
+
+  void _jumpChapter(int delta) {
+    final content = _content;
+    if (content == null) return;
+    final target = _chapterIndex + delta;
+    if (target < 0) {
+      _showReaderSnack('已经是第一章了');
+      return;
+    }
+    if (target >= content.chapters.length) {
+      _showReaderSnack('已经是最后一章了');
+      return;
+    }
+    _goToChapter(target, offset: 0);
+    if (_menuVisible) _restartMenuTimer();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 滚动模式位置监听
+  // ---------------------------------------------------------------------------
+
+  bool _handleScrollNotification(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final atBottom = notification.metrics.maxScrollExtent > 0 &&
+        notification.metrics.extentAfter <= 0.5;
+    if (atBottom != _scrollAtBottom) {
+      _scrollAtBottom = atBottom;
+      _onScrollPositions();
+    }
+    return false;
+  }
+
+  void _onScrollPositions() {
+    final content = _content;
+    if (content == null) return;
+    if (_chapterIndex >= content.chapters.length) return;
+    final chapter = content.chapters[_chapterIndex];
+    if (chapter.blocks.isEmpty) return;
+    if (_scrollAtBottom) {
+      final endOffset = chapter.plainText.length;
+      if (endOffset != _currentCharOffset) {
+        _currentCharOffset = endOffset;
+        _currentChapterProgress = 1;
+        _syncProgressNotifier();
+        _scheduleSave();
+      }
+      return;
+    }
+    final positions = _positionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    ItemPosition? top;
+    for (final p in positions) {
+      if (p.itemTrailingEdge > 0.01 && p.itemLeadingEdge < 1.0) {
+        if (top == null || p.index < top.index) top = p;
+      }
+    }
+    if (top == null) return;
+    final index = top.index.clamp(0, chapter.blocks.length - 1);
+    final offset = chapter.offsetForBlock(index);
+    if (offset != _currentCharOffset) {
+      _currentCharOffset = offset;
+      _currentChapterProgress = chapter.plainText.isEmpty
+          ? 0
+          : (offset / chapter.plainText.length).clamp(0.0, 1.0);
+      _syncProgressNotifier();
+      _scheduleSave();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 图片尺寸（分页排版用）
+  // ---------------------------------------------------------------------------
+
+  Future<void> _ensureImageDims() async {
+    if (_loadingImageDims) return;
+    final content = _content;
+    if (content == null || content.chapters.isEmpty) return;
+    final chapter = content.chapters[_chapterIndex.clamp(0, content.chapters.length - 1)];
+    final pending = <String>{};
+    for (final block in chapter.blocks) {
+      for (final run in block.runs) {
+        if (run.isImage && run.image != null) {
+          final hasDims = run.imageWidth != null &&
+              run.imageHeight != null &&
+              run.imageWidth! > 0 &&
+              run.imageHeight! > 0;
+          if (!hasDims && !_imageSizes.containsKey(run.image)) {
+            pending.add(run.image!);
+          }
+        }
+      }
+    }
+    if (pending.isEmpty) return;
+    _loadingImageDims = true;
+    try {
+      for (final name in pending) {
+        final bytes = await _services.store
+            .readBytes('${_services.paths.bookImagesRel(widget.bookId)}/$name');
+        var dims = bytes == null ? null : await decodeImageDimensions(bytes);
+        dims ??= (width: 3, height: 4);
+        _imageSizes[name] = dims;
+      }
+      if (mounted) setState(() => _imageDimVersion++);
+    } finally {
+      _loadingImageDims = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 返回规则：2 秒内按 3 次才返回书架
+  // ---------------------------------------------------------------------------
+
+  void _onBackPressed() {
+    final now = DateTime.now();
+    _backPresses.removeWhere((t) => now.difference(t) > const Duration(seconds: 2));
+    _backPresses.add(now);
+    if (_backPresses.length >= 3) {
+      _backPresses.clear();
+      unawaited(_exitReader());
+      return;
+    }
+    final left = 3 - _backPresses.length;
+    _showReaderSnack('再按 $left 次返回书架（2 秒内按 3 次）');
+  }
+
+  Future<void> _exitReader() async {
+    if (_exiting) return;
+    _exiting = true;
+    _flushReadingTime();
+    _saveProgress(persistNow: true);
+    try {
+      await _library.flush();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).pop();
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 目录 / 搜索 / 书签笔记 / 选字
+  // ---------------------------------------------------------------------------
+
+  String _chapterTitleLine(Chapter chapter) {
+    final volume = chapter.volumeTitle?.trim() ?? '';
+    return volume.isEmpty ? chapter.title : '$volume  ${chapter.title}';
+  }
+
+  String _snippetAround(String text, int offset, int radius) {
+    if (text.isEmpty) return '';
+    final start = math.max(0, offset - radius ~/ 3);
+    final end = math.min(text.length, offset + radius);
+    var s = text.substring(start, end).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (start > 0) s = '…$s';
+    if (end < text.length) s = '$s…';
+    if (s.length > 140) s = '${s.substring(0, 140)}…';
+    return s;
+  }
+
+  Future<void> _openSearch() async {
+    final content = _content;
+    final bookTitle = _library.byId(widget.bookId)?.title;
+    if (content == null || bookTitle == null) return;
+    _hideMenu();
+    final hit = await ReaderSearchPage.show(context, bookTitle: bookTitle, content: content);
+    if (hit != null && mounted) {
+      _goToChapter(hit.chapterIndex, offset: hit.charOffset);
+    }
+  }
+
+  Future<void> _openCatalog() async {
+    final content = _content;
+    if (content == null) return;
+    _hideMenu();
+    final index = await showCatalogSheet(
+      context,
+      content: content,
+      currentChapter: _chapterIndex,
+    );
+    if (index != null && mounted) {
+      _goToChapter(index, offset: 0);
+    }
+  }
+
+  Future<void> _openBookmarks() async {
+    final content = _content;
+    if (content == null) return;
+    final chapter = content.chapters[_chapterIndex];
+    final offset = _currentCharOffset.clamp(0, chapter.plainText.length);
+    _hideMenu();
+    await showBookmarkNoteSheet(
+      context,
+      bookId: widget.bookId,
+      seed: BookmarkSeed(
+        chapterIndex: _chapterIndex,
+        charOffset: offset,
+        chapterTitle: chapter.title,
+        snippet: _snippetAround(chapter.plainText, offset, 48),
+      ),
+      onJump: (ci, co) async {
+        if (!mounted) return;
+        _goToChapter(ci, offset: co);
+      },
+    );
+  }
+
+  String _selectedTextOf(EditableTextState state) {
+    final value = state.textEditingValue;
+    final selection = value.selection;
+    if (!selection.isValid || selection.isCollapsed) return '';
+    return selection.textInside(value.text);
+  }
+
+  Widget _buildSelectionMenu(
+    BuildContext menuContext,
+    EditableTextState state, {
+    required int chapterIndex,
+    required int blockIndex,
+    required int sliceStart,
+    required int sliceEnd,
+  }) {
+    final selected = _selectedTextOf(state);
+    return SelectionMenuBar(
+      selectedText: selected,
+      onCopy: () {
+        final text = _selectedTextOf(state);
+        state.hideToolbar();
+        if (text.isEmpty) return;
+        unawaited(Clipboard.setData(ClipboardData(text: text)));
+        _showReaderSnack('已复制');
+      },
+      onShare: () {
+        final text = _selectedTextOf(state);
+        state.hideToolbar();
+        if (text.trim().isEmpty) return;
+        unawaited(_shareText(text));
+      },
+      onNote: () {
+        final text = _selectedTextOf(state);
+        state.hideToolbar();
+        if (text.trim().isEmpty) return;
+        unawaited(_promptAddNote(text, chapterIndex, blockIndex, sliceStart, sliceEnd));
+      },
+    );
+  }
+
+  Future<void> _shareText(String text) async {
+    if (Platform.isAndroid) {
+      try {
+        await SharePlus.instance.share(ShareParams(text: text));
+        return;
+      } catch (_) {
+        // 分享失败时退回复制到剪贴板
+      }
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _showReaderSnack('已复制到剪贴板');
+  }
+
+  Future<void> _promptAddNote(
+    String selectedText,
+    int chapterIndex,
+    int blockIndex,
+    int sliceStart,
+    int sliceEnd,
+  ) async {
+    final content = _content;
+    if (content == null || chapterIndex >= content.chapters.length) return;
+    final chapter = content.chapters[chapterIndex];
+    if (blockIndex >= chapter.blocks.length) return;
+    final text = selectedText.trim();
+    if (text.isEmpty) return;
+    final block = chapter.blocks[blockIndex];
+    final editorContent = await showNoteEditorDialog(context, text);
+    if (editorContent == null || !mounted) return;
+    final full = block.text;
+    final s = sliceStart.clamp(0, full.length);
+    final e = sliceEnd.clamp(s, full.length);
+    final slice = full.substring(s, e);
+    final localIndex = slice.indexOf(text);
+    final offset = (chapter.offsetForBlock(blockIndex) + s + (localIndex >= 0 ? localIndex : 0))
+        .clamp(0, chapter.plainText.length);
+    _library.addNote(
+      widget.bookId,
+      chapterIndex: chapterIndex,
+      charOffset: offset,
+      chapterTitle: chapter.title,
+      selectedText: text,
+      content: editorContent,
+    );
+    _showReaderSnack('笔记已保存');
+  }
+
+  Widget _buildSelectableText(
+    int chapterIndex,
+    int blockIndex,
+    int sliceStart,
+    int sliceEnd,
+    bool isBlockStart,
+    ContentBlock block,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+  ) {
+    final span = ReaderTypography.buildSpanForSlice(
+      block,
+      sliceStart,
+      sliceEnd,
+      settings,
+      textColor: textColor,
+      secondaryColor: secondaryColor,
+      isBlockStart: isBlockStart,
+    );
+    return SelectableText.rich(
+      span,
+      textScaler: TextScaler.noScaling,
+      contextMenuBuilder: (menuContext, state) => _buildSelectionMenu(
+        menuContext,
+        state,
+        chapterIndex: chapterIndex,
+        blockIndex: blockIndex,
+        sliceStart: sliceStart,
+        sliceEnd: sliceEnd,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 排版渲染
+  // ---------------------------------------------------------------------------
+
+  Widget _buildScrollContent(
+    String bookTitle,
+    Chapter chapter,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+    double safeTop,
+    double safeBottom,
+  ) {
+    if (chapter.blocks.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.only(top: safeTop, bottom: safeBottom),
+          child: Text('本章暂无正文', style: TextStyle(color: secondaryColor, fontSize: 15)),
+        ),
+      );
+    }
+    final index = _scrollInitialIndex.clamp(0, chapter.blocks.length - 1);
+    return Padding(
+      padding: EdgeInsets.only(top: safeTop + 8, bottom: safeBottom),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: AppConfig.maxContentWidth),
+          child: _ReaderScrollScope(
+            chapterIndex: _chapterIndex,
+            resetCounter: _scrollResetCounter,
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _handleScrollNotification,
+              child: ScrollablePositionedList.builder(
+                key: ValueKey('scroll-${_chapterIndex}-$_scrollResetCounter'),
+                itemScrollController: _scrollController,
+                itemPositionsListener: _positionsListener,
+                initialScrollIndex: index,
+                initialAlignment: _scrollInitialAlignment,
+                padding: EdgeInsets.fromLTRB(settings.margin, 8, settings.margin, 32),
+                itemCount: chapter.blocks.length,
+                itemBuilder: (context, i) =>
+                    _buildScrollBlock(bookTitle, chapter, i, settings, textColor, secondaryColor),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScrollBlock(
+    String bookTitle,
+    Chapter chapter,
+    int index,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+  ) {
+    final block = chapter.blocks[index];
+    final spacing = ReaderTypography.spacingAfter(block, settings);
+    final inset = ReaderTypography.horizontalInset(block, settings);
+    if (block.kind == BlockKind.image) {
+      String? imageName;
+      for (final run in block.runs) {
+        if (run.isImage && run.image != null) {
+          imageName = run.image;
+          break;
+        }
+      }
+      if (imageName == null) return const SizedBox.shrink();
+      final file = File(
+        _services.paths.abs('${_services.paths.bookImagesRel(widget.bookId)}/$imageName'),
+      );
+      return Padding(
+        padding: EdgeInsets.only(bottom: spacing, left: inset, right: inset),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.72),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  file,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text('图片无法显示', style: TextStyle(color: secondaryColor)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (block.kind == BlockKind.divider) {
+      return Padding(
+        padding: EdgeInsets.only(top: 8, bottom: spacing + 8, left: inset, right: inset),
+        child: Divider(height: 1, color: secondaryColor.withValues(alpha: 0.3)),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.only(bottom: spacing, left: inset, right: inset),
+      child: _buildSelectableText(
+        _chapterIndex,
+        index,
+        0,
+        block.text.length,
+        true,
+        block,
+        settings,
+        textColor,
+        secondaryColor,
+      ),
+    );
+  }
+
+  void _resetPageController(int initialPage) {
+    final old = _pageController;
+    _pageController = PageController(initialPage: initialPage);
+    if (old != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        try {
+          old.dispose();
+        } catch (_) {}
+      });
+    }
+  }
+
+  Widget _buildPagedContent(
+    String bookTitle,
+    Chapter chapter,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+    double safeTop,
+    double safeBottom,
+    BoxConstraints constraints,
+  ) {
+    final margin = settings.margin;
+    final maxW = math.min(constraints.maxWidth, AppConfig.maxContentWidth);
+    final pageWidth = math.max(120.0, maxW - margin * 2);
+    final pageHeight = math.max(160.0, constraints.maxHeight - safeTop - safeBottom - 12);
+    final key = '$_chapterIndex|${settings.fontSize}|${settings.chineseFontId}|${settings.englishFontId}|'
+        '${settings.lineHeight}|${settings.paragraphSpacing}|${settings.margin}|'
+        '${pageWidth.toStringAsFixed(1)}|${pageHeight.toStringAsFixed(1)}|$_imageDimVersion';
+    if (key != _paginationKey || _pageController == null) {
+      _pages = ReaderPaginator.paginate(
+        chapter: chapter,
+        settings: settings,
+        contentWidth: pageWidth,
+        pageHeight: pageHeight,
+        imageSizes: _imageSizes,
+      );
+      _paginationKey = key;
+      final offset = _currentCharOffset.clamp(0, chapter.plainText.length);
+      final target = ReaderPaginator.pageIndexForOffset(_pages, offset);
+      _resetPageController(target);
+      _pageIndex = target;
+      if (_pages.isNotEmpty) {
+        final pageStart = _pages[target].startCharOffset.clamp(0, chapter.plainText.length);
+        _currentCharOffset = pageStart;
+        _currentChapterProgress = chapter.plainText.isEmpty
+            ? 0
+            : (pageStart / chapter.plainText.length).clamp(0.0, 1.0);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncProgressNotifier();
+      });
+    }
+    return Padding(
+      padding: EdgeInsets.only(top: safeTop + 6, bottom: safeBottom + 6),
+      child: Center(
+        child: SizedBox(
+          width: pageWidth,
+          height: pageHeight,
+          child: PageView.builder(
+            key: ValueKey('paged-$_paginationKey'),
+            controller: _pageController,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _pages.length,
+            onPageChanged: _onPageChanged,
+            itemBuilder: (context, index) {
+              if (index < 0 || index >= _pages.length) return const SizedBox.shrink();
+              return _buildPageView(
+                chapter,
+                _pages[index],
+                settings,
+                textColor,
+                secondaryColor,
+                pageWidth,
+                pageHeight,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPageView(
+    Chapter chapter,
+    PagedPage page,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+    double pageWidth,
+    double pageHeight,
+  ) {
+    if (page.units.isEmpty) {
+      return Center(
+        child: Text('本章暂无正文', style: TextStyle(color: secondaryColor, fontSize: 15)),
+      );
+    }
+    return ClipRect(
+      child: SizedBox(
+        width: pageWidth,
+        height: pageHeight,
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: pageWidth,
+          maxWidth: pageWidth,
+          minHeight: 0,
+          maxHeight: double.infinity,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final unit in page.units)
+                _buildPageUnit(chapter, unit, settings, textColor, secondaryColor),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPageUnit(
+    Chapter chapter,
+    PageUnit unit,
+    ReaderSettings settings,
+    Color textColor,
+    Color secondaryColor,
+  ) {
+    final block = chapter.blocks[unit.blockIndex];
+    final inset = ReaderTypography.horizontalInset(block, settings);
+    if (unit.isDivider) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: unit.spacingAfter),
+        child: SizedBox(
+          height: 17,
+          child: Center(
+            child: Container(height: 1, color: secondaryColor.withValues(alpha: 0.25)),
+          ),
+        ),
+      );
+    }
+    if (unit.isImage) {
+      final file = File(
+        _services.paths.abs('${_services.paths.bookImagesRel(widget.bookId)}/${unit.imageName ?? ''}'),
+      );
+      return Padding(
+        padding: EdgeInsets.only(bottom: unit.spacingAfter),
+        child: Center(
+          child: SizedBox(
+            width: unit.imageDisplayWidth,
+            height: unit.imageDisplayHeight,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.file(
+                file,
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => Center(
+                  child: Text('图片无法显示', style: TextStyle(color: secondaryColor, fontSize: 13)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.only(left: inset, right: inset, bottom: unit.spacingAfter),
+      child: _buildSelectableText(
+        _chapterIndex,
+        unit.blockIndex,
+        unit.startChar,
+        unit.endChar,
+        unit.isBlockStart,
+        block,
+        settings,
+        textColor,
+        secondaryColor,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 菜单浮层
+  // ---------------------------------------------------------------------------
+
+  List<Widget> _buildMenuOverlays(String bookTitle, Chapter chapter, ReaderSettings settings) {
+    final theme = Theme.of(context);
+    final surface = theme.colorScheme.surface;
+    return [
+      Positioned(
+        left: 0,
+        right: 0,
+        top: 0,
+        child: Material(
+          color: surface,
+          elevation: 0,
+          child: SafeArea(
+            bottom: false,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _hideMenu,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 4, 8, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        IconButton(
+                          tooltip: '返回书架',
+                          onPressed: _exitReader,
+                          icon: const Icon(Icons.arrow_back),
+                        ),
+                        Expanded(
+                          child: Text(
+                            bookTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '搜索本书',
+                          onPressed: _openSearch,
+                          icon: const Icon(Icons.search),
+                        ),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 14, right: 12, bottom: 2),
+                      child: Text(
+                        _chapterTitleLine(chapter),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: Material(
+          color: surface,
+          elevation: 0,
+          child: SafeArea(
+            top: false,
+            child: _settingsOpen ? _buildSettingsOverlay() : _buildBottomMenu(settings),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  Widget _buildBottomMenu(ReaderSettings settings) {
+    final theme = Theme.of(context);
+    final dark = isDarkBackground(settings.backgroundColor);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              TextButton(
+                onPressed: () => _jumpChapter(-1),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: const Text('上一章'),
+              ),
+              Expanded(
+                child: _ProgressSlider(
+                  progress: _progressNotifier,
+                  onInteraction: _restartMenuTimer,
+                  onChangeEnd: _seekProgress,
+                ),
+              ),
+              TextButton(
+                onPressed: () => _jumpChapter(1),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: const Text('下一章'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              _MenuToolButton(icon: Icons.list, label: '目录', onTap: _openCatalog),
+              _MenuToolButton(icon: Icons.bookmark_border, label: '书签', onTap: _openBookmarks),
+              _MenuToolButton(
+                icon: dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                label: dark ? '浅色' : '深色',
+                onTap: () {
+                  context.read<SettingsService>().toggleReaderDark();
+                  _restartMenuTimer();
+                },
+              ),
+              _MenuToolButton(
+                icon: Icons.settings_outlined,
+                label: '设置',
+                onTap: _toggleSettingsPanel,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              ValueListenableBuilder<double>(
+                valueListenable: _progressNotifier,
+                builder: (_, value, __) => Text(
+                  formatPercent(value),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              ValueListenableBuilder<String>(
+                valueListenable: _statusText,
+                builder: (_, value, __) => Text(
+                  value,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsOverlay() {
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.64;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: const SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
+        child: ReaderSettingsPanel(),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 根布局
+  // ---------------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<SettingsService>().reader;
+    final bookTitle =
+        context.select<LibraryService, String?>((l) => l.byId(widget.bookId)?.title);
+    if (_loading) {
+      return Scaffold(
+        backgroundColor: Color(settings.backgroundColor),
+        body: Center(
+          child: CircularProgressIndicator(color: Theme.of(context).colorScheme.primary),
+        ),
+      );
+    }
+    if (_loadError != null || _content == null || bookTitle == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('阅读')),
+        body: EmptyState(
+          icon: Icons.error_outline,
+          title: '无法打开这本书',
+          message: _loadError ?? '书籍已不存在。',
+          action: FilledButton(
+            onPressed: () => Navigator.of(context).maybePop(),
+            child: const Text('返回书架'),
+          ),
+        ),
+      );
+    }
+    final content = _content!;
+    if (_chapterIndex >= content.chapters.length) {
+      _chapterIndex = content.chapters.length - 1;
+    }
+    final chapter = content.chapters[_chapterIndex];
+    final darkBg = isDarkBackground(settings.backgroundColor);
+    final bg = Color(settings.backgroundColor);
+    final textColor = Color(readerTextColor(settings.backgroundColor));
+    final secondaryColor = Color(readerSecondaryTextColor(settings.backgroundColor));
+    final padding = MediaQuery.paddingOf(context);
+    final overlayStyle = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: darkBg ? Brightness.light : Brightness.dark,
+      statusBarBrightness: darkBg ? Brightness.dark : Brightness.light,
+      systemNavigationBarColor: bg,
+      systemNavigationBarIconBrightness: darkBg ? Brightness.light : Brightness.dark,
+    );
+    return PopScope(
+      canPop: _allowPop,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _onBackPressed();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: overlayStyle,
+        child: Scaffold(
+          backgroundColor: bg,
+          body: LayoutBuilder(
+            builder: (context, constraints) {
+              final mode = settings.pageTurnMode;
+              if (_lastPageMode != mode) {
+                _lastPageMode = mode;
+                _paginationKey = '';
+                _scrollResetCounter++;
+                if (chapter.blocks.isEmpty) {
+                  _scrollInitialIndex = 0;
+                } else {
+                  final blockIndex = chapter.blockIndexForOffset(_currentCharOffset);
+                  _scrollInitialIndex = blockIndex.clamp(0, chapter.blocks.length - 1);
+                }
+                _scrollInitialAlignment = 0.0;
+                _scrollAtBottom = false;
+              }
+              final layoutWidth = constraints.maxWidth;
+              final contentWidget = mode == PageTurnMode.scroll
+                  ? _buildScrollContent(
+                      bookTitle,
+                      chapter,
+                      settings,
+                      textColor,
+                      secondaryColor,
+                      padding.top,
+                      padding.bottom,
+                    )
+                  : _buildPagedContent(
+                      bookTitle,
+                      chapter,
+                      settings,
+                      textColor,
+                      secondaryColor,
+                      padding.top,
+                      padding.bottom,
+                      constraints,
+                    );
+              return Stack(
+                children: [
+                  Positioned.fill(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: _onPointerDown,
+                      onPointerUp: (e) => _onPointerUp(e, layoutWidth),
+                      onPointerCancel: _onPointerCancel,
+                      child: contentWidget,
+                    ),
+                  ),
+                  if (_menuVisible) ..._buildMenuOverlays(bookTitle, chapter, settings),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 为每次章节跳转（chapterIndex + resetCounter）提供独立的 PageStorage 作用域。
+///
+/// scrollable_positioned_list 会通过 PageStorage 恢复上一次的滚动位置；如果不隔离，
+/// 切换章节时新列表会读到上一章遗留的位移，导致章节顶部被裁掉或位置错误。
+class _ReaderScrollScope extends StatefulWidget {
+  final int chapterIndex;
+  final int resetCounter;
+  final Widget child;
+
+  const _ReaderScrollScope({
+    required this.chapterIndex,
+    required this.resetCounter,
+    required this.child,
+  });
+
+  @override
+  State<_ReaderScrollScope> createState() => _ReaderScrollScopeState();
+}
+
+class _ReaderScrollScopeState extends State<_ReaderScrollScope> {
+  final PageStorageBucket _bucket = PageStorageBucket();
+
+  @override
+  Widget build(BuildContext context) {
+    return PageStorage(
+      key: PageStorageKey<String>(
+        'reader-scroll-${widget.chapterIndex}-${widget.resetCounter}',
+      ),
+      bucket: _bucket,
+      child: widget.child,
+    );
+  }
+}
+
+class _ProgressSlider extends StatefulWidget {
+  final ValueListenable<double> progress;
+  final ValueChanged<double> onChangeEnd;
+  final VoidCallback onInteraction;
+
+  const _ProgressSlider({
+    required this.progress,
+    required this.onChangeEnd,
+    required this.onInteraction,
+  });
+
+  @override
+  State<_ProgressSlider> createState() => _ProgressSliderState();
+}
+
+class _ProgressSliderState extends State<_ProgressSlider> {
+  double? _dragValue;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<double>(
+      valueListenable: widget.progress,
+      builder: (context, value, _) {
+        final display = (_dragValue ?? value).clamp(0.0, 1.0);
+        return SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+          ),
+          child: Slider(
+            value: display,
+            min: 0,
+            max: 1,
+            onChanged: (v) => setState(() => _dragValue = v),
+            onChangeStart: (_) => widget.onInteraction(),
+            onChangeEnd: (v) {
+              setState(() => _dragValue = null);
+              widget.onInteraction();
+              widget.onChangeEnd(v);
+            },
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _MenuToolButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _MenuToolButton({required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 21, color: theme.colorScheme.onSurface),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
