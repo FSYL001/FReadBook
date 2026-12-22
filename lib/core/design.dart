@@ -61,19 +61,19 @@ class AppTheme {
 
     final scheme = baseScheme.copyWith(
       primary: baseScheme.primary,
-      surface: isDark ? const Color(0xFF1B1A18) : const Color(0xFFFFFFFF),
+      surface: isDark ? const Color(0xFF2D2D2D) : const Color(0xFFFFFFFF),
       onSurface: isDark ? const Color(0xFFEBE8E2) : const Color(0xFF1E1D1B),
       onSurfaceVariant: isDark ? const Color(0xFFB0ABA2) : const Color(0xFF6B675F),
-      surfaceContainerLowest: isDark ? const Color(0xFF121110) : const Color(0xFFFFFFFF),
-      surfaceContainerLow: isDark ? const Color(0xFF1F1E1C) : const Color(0xFFF7F6F3),
-      surfaceContainer: isDark ? const Color(0xFF252422) : const Color(0xFFF2F1ED),
-      surfaceContainerHigh: isDark ? const Color(0xFF2C2A28) : const Color(0xFFECEAE5),
-      surfaceContainerHighest: isDark ? const Color(0xFF363431) : const Color(0xFFE5E3DD),
-      outline: isDark ? const Color(0xFF514E49) : const Color(0xFFCFCBC3),
-      outlineVariant: isDark ? const Color(0xFF373532) : const Color(0xFFE7E4DE),
+      surfaceContainerLowest: isDark ? const Color(0xFF262626) : const Color(0xFFFFFFFF),
+      surfaceContainerLow: isDark ? const Color(0xFF2A2A2A) : const Color(0xFFF7F6F3),
+      surfaceContainer: isDark ? const Color(0xFF2F2F2F) : const Color(0xFFF2F1ED),
+      surfaceContainerHigh: isDark ? const Color(0xFF343434) : const Color(0xFFECEAE5),
+      surfaceContainerHighest: isDark ? const Color(0xFF3C3C3C) : const Color(0xFFE5E3DD),
+      outline: isDark ? const Color(0xFF5C5C5C) : const Color(0xFFCFCBC3),
+      outlineVariant: isDark ? const Color(0xFF414141) : const Color(0xFFE7E4DE),
       secondaryContainer: Color.alphaBlend(
         seed.withValues(alpha: isDark ? 0.22 : 0.12),
-        isDark ? const Color(0xFF1F1E1C) : const Color(0xFFF2F1ED),
+        isDark ? const Color(0xFF2E2E2E) : const Color(0xFFF2F1ED),
       ),
       onSecondaryContainer: isDark ? const Color(0xFFF0EDE7) : const Color(0xFF2A2825),
       surfaceTint: Colors.transparent,
@@ -152,7 +152,7 @@ class AppTheme {
     );
 
     return base.copyWith(
-      scaffoldBackgroundColor: isDark ? const Color(0xFF141312) : const Color(0xFFF5F4F1),
+      scaffoldBackgroundColor: isDark ? const Color(0xFF262626) : const Color(0xFFF5F4F1),
       textTheme: textTheme,
       splashFactory: InkSparkle.splashFactory,
       visualDensity: VisualDensity.standard,

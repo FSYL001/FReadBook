@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:battery_plus/battery_plus.dart';
-import 'package:flutter/gestures.dart' show PointerScrollEvent, PointerSignalEvent;
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, PointerSignalEvent, kPrimaryButton;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,7 @@ import '../../core/reader/paginator.dart';
 import '../../core/reader/reader_typography.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/image_dimensions.dart';
+import '../../models/book.dart';
 import '../../models/chapter.dart';
 import '../../models/reading_settings.dart';
 import '../../services/app_services.dart';
@@ -24,6 +26,7 @@ import '../../services/settings_service.dart';
 import '../../widgets/common.dart';
 import 'bookmark_note_sheet.dart';
 import 'catalog_sheet.dart';
+import 'paragraph_comments_sheet.dart';
 import 'reader_settings_panel.dart';
 import 'reader_widgets.dart';
 import 'search_page.dart';
@@ -47,6 +50,9 @@ class ReaderPage extends StatefulWidget {
 }
 
 class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
+  /// 正文右侧固定预留的段评图标栏宽度（滚动与分页共用，分页测量也按它收窄）。
+  static const double _commentRailWidth = 28;
+
   late final LibraryService _library;
   late final AppServices _services;
 
@@ -67,7 +73,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   double _scrollInitialAlignment = 0;
   bool _scrollListenerAttached = false;
   bool _scrollAtBottom = false;
+  bool _scrollAtTop = false;
   double _bottomOverscroll = 0;
+  double _topOverscroll = 0;
   bool _autoAdvancingChapter = false;
 
   // 分页模式
@@ -79,10 +87,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   int _imageDimVersion = 0;
   bool _loadingImageDims = false;
   PageTurnMode? _lastPageMode;
+  int _pagedWheelAccum = 0;
+  DateTime? _lastPagedWheelTurn;
 
   // 书内链接（EPUB 目录等）
   final Map<String, GlobalKey> _linkKeys = {};
   final Map<String, _LinkTextRef> _linkRefs = {};
+
+  // 正文选区（SelectionArea 跨段选择）
+  String _selectionText = '';
+
+  // 段评图标
+  final Map<String, ({GlobalKey key, int chapterIndex, int blockIndex})> _commentTargets = {};
 
   // 菜单
   bool _menuVisible = false;
@@ -368,6 +384,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   // ---------------------------------------------------------------------------
 
   void _onPointerDown(PointerDownEvent e) {
+    // 只响应主按键：右键/中键留给文字选择、上下文菜单等，不当作翻页或呼出菜单。
+    if ((e.buttons & kPrimaryButton) == 0) return;
     if (_activePointer == null) {
       _activePointer = e.pointer;
       _downPos = e.localPosition;
@@ -391,6 +409,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final dist = math.sqrt(dx * dx + dy * dy);
     final elapsed = DateTime.now().difference(time).inMilliseconds;
     if (dist < 14 && elapsed < 450) {
+      if (_tryTapCommentIcon(e.position)) return;
       if (_tryFollowLink(e.position)) return;
       _handleTap(e.localPosition, layoutWidth);
       return;
@@ -398,10 +417,17 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (_content == null) return;
     final settings = context.read<SettingsService>().reader;
     if (settings.pageTurnMode != PageTurnMode.scroll &&
-        dx.abs() > 56 &&
-        dx.abs() > dy.abs() * 1.4 &&
-        elapsed < 600) {
-      _turnPage(dx < 0 ? 1 : -1);
+        elapsed < 600 &&
+        _selectionText.trim().isEmpty) {
+      var delta = 0;
+      if (dx.abs() > 56 && dx.abs() > dy.abs() * 1.4) {
+        delta = dx < 0 ? 1 : -1;
+      } else if (dy.abs() > 56 && dy.abs() > dx.abs() * 1.4) {
+        // 竖向滑动翻页：上滑下一张，下滑上一张。
+        delta = dy < 0 ? 1 : -1;
+      }
+      if (delta == 0) return;
+      _turnPage(delta);
       if (_menuVisible) _restartMenuTimer();
     }
   }
@@ -420,16 +446,53 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     if (e is! PointerScrollEvent) return;
     if (_content == null) return;
     final settings = context.read<SettingsService>().reader;
-    if (settings.pageTurnMode != PageTurnMode.scroll) return;
-    if (e.scrollDelta.dy > 0 && (_scrollAtBottom || _isScrollFooterVisible())) {
-      _bottomOverscroll += e.scrollDelta.dy;
-      if (_bottomOverscroll >= 36) {
+    final dy = e.scrollDelta.dy;
+    if (dy == 0) return;
+    if (settings.pageTurnMode == PageTurnMode.scroll) {
+      if (dy > 0) {
+        _topOverscroll = 0;
+        if (_scrollAtBottom || _isScrollFooterVisible()) {
+          _bottomOverscroll += dy;
+          if (_bottomOverscroll >= 36) {
+            _bottomOverscroll = 0;
+            _requestNextChapterFromScroll();
+          }
+        }
+      } else {
         _bottomOverscroll = 0;
-        _requestNextChapterFromScroll();
+        if (_scrollAtTop || _isScrollTopVisible()) {
+          _topOverscroll += -dy;
+          if (_topOverscroll >= 36) {
+            _topOverscroll = 0;
+            _requestPrevChapterFromScroll();
+          }
+        }
       }
-    } else if (e.scrollDelta.dy < 0) {
-      _bottomOverscroll = 0;
+      return;
     }
+    // 分页模式：滚轮向下翻下一页、向上翻上一页；节流，避免一次滚动翻多页。
+    _pagedWheelAccum += dy.round();
+    final now = DateTime.now();
+    final last = _lastPagedWheelTurn;
+    final canTurn = last == null || now.difference(last).inMilliseconds >= 180;
+    if (_pagedWheelAccum.abs() >= 24 && canTurn) {
+      final delta = _pagedWheelAccum > 0 ? 1 : -1;
+      _pagedWheelAccum = 0;
+      _lastPagedWheelTurn = now;
+      _turnPage(delta);
+      if (_menuVisible) _restartMenuTimer();
+    }
+  }
+
+  bool _isScrollTopVisible() {
+    for (final position in _positionsListener.itemPositions.value) {
+      if (position.index == 0 &&
+          position.itemLeadingEdge >= -0.01 &&
+          position.itemLeadingEdge <= 0.16) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// 章节末尾的「继续下滑进入下一章」是否已经出现在视口中。
@@ -550,8 +613,13 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     _scrollInitialIndex = chapter.blocks.isEmpty ? 0 : blockIdx.clamp(0, chapter.blocks.length - 1);
     _scrollInitialAlignment = 0.0;
     _scrollAtBottom = false;
+    _scrollAtTop = false;
     _bottomOverscroll = 0;
+    _topOverscroll = 0;
     _paginationKey = '';
+    _selectionText = '';
+    _pagedWheelAccum = 0;
+    _lastPagedWheelTurn = null;
     setState(() {
       _chapterIndex = target;
       _currentCharOffset = targetOffset;
@@ -592,12 +660,13 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   bool _handleScrollNotification(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    final atBottom = notification.metrics.maxScrollExtent > 0 &&
-        notification.metrics.extentAfter <= 0.5;
+    final atBottom = notification.metrics.extentAfter <= 0.5;
+    final atTop = notification.metrics.extentBefore <= 0.5;
     if (atBottom != _scrollAtBottom) {
       _scrollAtBottom = atBottom;
       _onScrollPositions();
     }
+    _scrollAtTop = atTop;
     if (notification is OverscrollNotification) {
       if (notification.overscroll > 0 && _scrollAtBottom) {
         _bottomOverscroll += notification.overscroll;
@@ -607,9 +676,18 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         }
       } else if (notification.overscroll < 0) {
         _bottomOverscroll = 0;
+        if (_scrollAtTop) {
+          _topOverscroll += -notification.overscroll;
+          if (_topOverscroll >= 48) {
+            _topOverscroll = 0;
+            _requestPrevChapterFromScroll();
+          }
+        }
       }
     } else if (notification is ScrollUpdateNotification) {
-      if ((notification.scrollDelta ?? 0) < 0) _bottomOverscroll = 0;
+      final delta = notification.scrollDelta ?? 0;
+      if (delta < 0) _bottomOverscroll = 0;
+      if (delta > 0) _topOverscroll = 0;
     }
     return false;
   }
@@ -629,6 +707,22 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       if (c == null || _chapterIndex >= c.chapters.length - 1) return;
       _hideMenu();
       _goToChapter(_chapterIndex + 1, offset: 0);
+    });
+  }
+
+  /// 章节开头继续向上滚：进入上一章末尾，来回阅读不再需要手动点「上一章」。
+  void _requestPrevChapterFromScroll() {
+    if (_autoAdvancingChapter) return;
+    final content = _content;
+    if (content == null || _chapterIndex <= 0) return;
+    _autoAdvancingChapter = true;
+    Future<void>.microtask(() {
+      _autoAdvancingChapter = false;
+      if (!mounted) return;
+      final c = _content;
+      if (c == null || _chapterIndex <= 0) return;
+      _hideMenu();
+      _goToChapter(_chapterIndex - 1, toEnd: true);
     });
   }
 
@@ -808,54 +902,58 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     );
   }
 
-  String _selectedTextOf(EditableTextState state) {
-    final value = state.textEditingValue;
-    final selection = value.selection;
-    if (!selection.isValid || selection.isCollapsed) return '';
-    return selection.textInside(value.text);
+  /// 让正文（滚动页/分页页）内部支持跨段连续选字，并统一使用我们的菜单。
+  Widget _buildSelectionArea(Widget child) {
+    return SelectionArea(
+      contextMenuBuilder: _buildSelectionMenu,
+      onSelectionChanged: (content) {
+        _selectionText = content?.plainText ?? '';
+      },
+      child: child,
+    );
   }
 
-  Widget _buildSelectionMenu(
-    BuildContext menuContext,
-    EditableTextState state, {
-    required int chapterIndex,
-    required int blockIndex,
-    required int sliceStart,
-    required int sliceEnd,
-  }) {
-    final selected = _selectedTextOf(state);
+  /// 选区完全落在同一段时，返回该段；跨段选择返回 null。
+  ({int blockIndex, ContentBlock block})? _singleBlockForSelection(String raw) {
+    final content = _content;
+    if (content == null || _chapterIndex >= content.chapters.length) return null;
+    final text = raw.trim();
+    if (text.isEmpty) return null;
+    final chapter = content.chapters[_chapterIndex];
+    for (var i = 0; i < chapter.blocks.length; i++) {
+      final b = chapter.blocks[i];
+      if (b.kind == BlockKind.image || b.kind == BlockKind.divider) continue;
+      final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
+      if (visible.contains(text) || b.text.contains(text)) {
+        return (blockIndex: i, block: b);
+      }
+    }
+    return null;
+  }
+
+  Widget _buildSelectionMenu(BuildContext menuContext, SelectableRegionState state) {
+    final selected = _selectionText;
+    final singleBlock = _singleBlockForSelection(selected);
     final buttons = <({String label, VoidCallback onTap})>[];
     void addButton(String label, VoidCallback onTap) {
       buttons.add((label: label, onTap: onTap));
     }
 
     addButton('复制', () {
-        state.hideToolbar();
-        if (selected.isEmpty) return;
-        unawaited(Clipboard.setData(ClipboardData(text: selected)));
-        _showReaderSnack('已复制');
-      });
-    addButton('分享', () {
-        state.hideToolbar();
-        if (selected.trim().isEmpty) return;
-        unawaited(_shareText(selected));
-      });
-    addButton('笔记', () {
-        state.hideToolbar();
-        if (selected.trim().isEmpty) return;
-        unawaited(_promptAddNote(selected, chapterIndex, blockIndex, sliceStart, sliceEnd));
-      });
-    addButton('段评', () {
-        state.hideToolbar();
-        if (selected.trim().isEmpty) return;
-        unawaited(_promptAddParagraphComment(chapterIndex, blockIndex));
-      });
+      unawaited(Clipboard.setData(ClipboardData(text: selected)));
+      _showReaderSnack('已复制');
+    });
+    addButton('分享', () => unawaited(_shareText(selected)));
+    addButton('笔记', () => unawaited(_promptAddNote(selected, singleBlock)));
+    // 段评只在选区完整位于同一段时出现；跨段选择不显示。
+    if (singleBlock != null) {
+      addButton(
+        '段评',
+        () => unawaited(_promptAddParagraphComment(_chapterIndex, singleBlock.blockIndex)),
+      );
+    }
     for (final action in SelectionMenuRegistry.extraActions) {
-      addButton(action.label, () {
-        state.hideToolbar();
-        if (selected.trim().isEmpty) return;
-        action.onSelected(menuContext, selected);
-      });
+      addButton(action.label, () => action.onSelected(menuContext, selected));
     }
     final anchors = state.contextMenuAnchors;
     return TextSelectionToolbar(
@@ -865,7 +963,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         for (var i = 0; i < buttons.length; i++)
           TextSelectionToolbarTextButton(
             padding: TextSelectionToolbarTextButton.getPadding(i, buttons.length),
-            onPressed: buttons[i].onTap,
+            onPressed: () {
+              state.hideToolbar();
+              if (selected.trim().isEmpty) return;
+              buttons[i].onTap();
+            },
             child: Text(buttons[i].label),
           ),
       ],
@@ -887,30 +989,42 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
 
   Future<void> _promptAddNote(
     String selectedText,
-    int chapterIndex,
-    int blockIndex,
-    int sliceStart,
-    int sliceEnd,
+    ({int blockIndex, ContentBlock block})? singleBlock,
   ) async {
     final content = _content;
-    if (content == null || chapterIndex >= content.chapters.length) return;
-    final chapter = content.chapters[chapterIndex];
-    if (blockIndex >= chapter.blocks.length) return;
+    if (content == null || _chapterIndex >= content.chapters.length) return;
+    final chapter = content.chapters[_chapterIndex];
     final text = selectedText.trim();
     if (text.isEmpty) return;
-    final block = chapter.blocks[blockIndex];
     final editorContent = await showNoteEditorDialog(context, text);
     if (editorContent == null || !mounted) return;
-    final full = block.text;
-    final s = sliceStart.clamp(0, full.length);
-    final e = sliceEnd.clamp(s, full.length);
-    final slice = full.substring(s, e);
-    final localIndex = slice.indexOf(text);
-    final offset = (chapter.offsetForBlock(blockIndex) + s + (localIndex >= 0 ? localIndex : 0))
+    var blockIndex = singleBlock?.blockIndex;
+    var delta = 0;
+    if (blockIndex == null) {
+      // 跨段笔记：用选中文本开头定位到第一段中的位置。
+      final probe = text.length > 8 ? text.substring(0, 8) : text;
+      for (var i = 0; i < chapter.blocks.length; i++) {
+        final b = chapter.blocks[i];
+        if (b.kind == BlockKind.image || b.kind == BlockKind.divider) continue;
+        final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
+        final at = visible.indexOf(probe);
+        if (at >= 0) {
+          blockIndex = i;
+          delta = at;
+          break;
+        }
+      }
+    } else {
+      final b = singleBlock!.block;
+      final visible = ReaderTypography.prefixFor(b, isBlockStart: true) + b.text;
+      final at = visible.indexOf(text);
+      if (at >= 0) delta = at;
+    }
+    final offset = (chapter.offsetForBlock(blockIndex ?? 0) + delta)
         .clamp(0, chapter.plainText.length);
     _library.addNote(
       widget.bookId,
-      chapterIndex: chapterIndex,
+      chapterIndex: _chapterIndex,
       charOffset: offset,
       chapterTitle: chapter.title,
       selectedText: text,
@@ -970,18 +1084,7 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       isBlockStart: isBlockStart,
       linkColor: linkColor,
     );
-    Widget child = SelectableText.rich(
-      span,
-      textScaler: TextScaler.noScaling,
-      contextMenuBuilder: (menuContext, state) => _buildSelectionMenu(
-        menuContext,
-        state,
-        chapterIndex: chapterIndex,
-        blockIndex: blockIndex,
-        sliceStart: sliceStart,
-        sliceEnd: sliceEnd,
-      ),
-    );
+    Widget child = Text.rich(span, textScaler: TextScaler.noScaling);
     if (block.hasLink) {
       final id = '$linkScope-$chapterIndex-$blockIndex-$sliceStart-$sliceEnd';
       final key = _linkKeys.putIfAbsent(id, () => GlobalKey());
@@ -997,6 +1100,111 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
       child = KeyedSubtree(key: key, child: child);
     }
     return child;
+  }
+
+  /// 当前段对应的段评（同时兼容旧数据按段落原文匹配）。
+  List<ParagraphComment> _paragraphCommentsForBlock(Chapter chapter, int blockIndex) {
+    final book = _library.byId(widget.bookId);
+    if (book == null || book.paragraphComments.isEmpty) return const [];
+    if (blockIndex < 0 || blockIndex >= chapter.blocks.length) return const [];
+    final block = chapter.blocks[blockIndex];
+    final quote = block.text.trim();
+    final offset = chapter.offsetForBlock(blockIndex);
+    final end = offset + block.text.length;
+    return book.paragraphComments.where((c) {
+      if (c.chapterIndex != _chapterIndex) return false;
+      if (c.charOffset == offset) return true;
+      if (block.text.isNotEmpty && c.charOffset > offset && c.charOffset < end) return true;
+      return quote.isNotEmpty && c.paragraphText == quote;
+    }).toList(growable: false);
+  }
+
+  /// 段落右侧的评论气泡：气泡内写段评数量，图标只有该段有段评时才显示。
+  Widget _buildCommentRail(
+    Chapter chapter,
+    int blockIndex, {
+    bool show = true,
+  }) {
+    if (!show) return const SizedBox.shrink();
+    final comments = _paragraphCommentsForBlock(chapter, blockIndex);
+    if (comments.isEmpty) return const SizedBox.shrink();
+    final id = '$_chapterIndex-$blockIndex';
+    final target = _commentTargets.putIfAbsent(
+      id,
+      () => (key: GlobalKey(), chapterIndex: _chapterIndex, blockIndex: blockIndex),
+    );
+    final count = comments.length;
+    final label = count > 99 ? '99+' : '$count';
+    final theme = Theme.of(context);
+    final insideColor = Color(context.read<SettingsService>().reader.backgroundColor);
+    return KeyedSubtree(
+      key: target.key,
+      child: Semantics(
+        button: true,
+        label: '段评 $count 条',
+        child: SizedBox(
+          width: _commentRailWidth,
+          height: 30,
+          child: Center(
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(Icons.mode_comment_rounded, size: 23, color: theme.colorScheme.primary),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 1.5),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: count > 9 ? 8 : 9,
+                      height: 1,
+                      fontWeight: FontWeight.w800,
+                      color: insideColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 点击段落旁的段评图标时返回 true。
+  bool _tryTapCommentIcon(Offset globalPosition) {
+    if (_commentTargets.isEmpty) return false;
+    for (final target in _commentTargets.values) {
+      final ctx = target.key.currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final local = box.globalToLocal(globalPosition);
+      if ((Offset.zero & box.size).contains(local)) {
+        unawaited(_openParagraphComments(target.chapterIndex, target.blockIndex));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _openParagraphComments(int chapterIndex, int blockIndex) async {
+    final content = _content;
+    if (content == null || chapterIndex < 0 || chapterIndex >= content.chapters.length) return;
+    final chapter = content.chapters[chapterIndex];
+    if (blockIndex < 0 || blockIndex >= chapter.blocks.length) return;
+    final block = chapter.blocks[blockIndex];
+    final quote = block.text.trim();
+    if (quote.isEmpty) return;
+    _hideMenu();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await showParagraphCommentsSheet(
+      context,
+      bookId: widget.bookId,
+      chapterIndex: chapterIndex,
+      blockOffset: chapter.offsetForBlock(blockIndex),
+      chapterTitle: chapter.title,
+      quote: quote,
+    );
   }
 
   /// 点击位置落在某段文字的可点击链接上时返回 true。
@@ -1106,29 +1314,31 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
           child: _ReaderScrollScope(
             chapterIndex: _chapterIndex,
             resetCounter: _scrollResetCounter,
-            child: NotificationListener<ScrollNotification>(
-              onNotification: _handleScrollNotification,
-              child: ScrollablePositionedList.builder(
-                key: ValueKey('scroll-${_chapterIndex}-$_scrollResetCounter'),
-                itemScrollController: _scrollController,
-                itemPositionsListener: _positionsListener,
-                initialScrollIndex: index,
-                initialAlignment: _scrollInitialAlignment,
-                padding: EdgeInsets.fromLTRB(settings.margin, 8, settings.margin, 32),
-                itemCount: chapter.blocks.length + 1,
-                itemBuilder: (context, i) {
-                  if (i >= chapter.blocks.length) {
-                    return _buildScrollFooter(settings, secondaryColor);
-                  }
-                  return _buildScrollBlock(
-                    bookTitle,
-                    chapter,
-                    i,
-                    settings,
-                    textColor,
-                    secondaryColor,
-                  );
-                },
+            child: _buildSelectionArea(
+              NotificationListener<ScrollNotification>(
+                onNotification: _handleScrollNotification,
+                child: ScrollablePositionedList.builder(
+                  key: ValueKey('scroll-${_chapterIndex}-$_scrollResetCounter'),
+                  itemScrollController: _scrollController,
+                  itemPositionsListener: _positionsListener,
+                  initialScrollIndex: index,
+                  initialAlignment: _scrollInitialAlignment,
+                  padding: EdgeInsets.fromLTRB(settings.margin, 8, settings.margin, 32),
+                  itemCount: chapter.blocks.length + 1,
+                  itemBuilder: (context, i) {
+                    if (i >= chapter.blocks.length) {
+                      return _buildScrollFooter(settings, secondaryColor);
+                    }
+                    return _buildScrollBlock(
+                      bookTitle,
+                      chapter,
+                      i,
+                      settings,
+                      textColor,
+                      secondaryColor,
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -1231,17 +1441,31 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
     return Padding(
       padding: EdgeInsets.only(bottom: spacing, left: inset, right: inset),
-      child: _buildSelectableText(
-        _chapterIndex,
-        index,
-        0,
-        block.text.length,
-        true,
-        block,
-        settings,
-        textColor,
-        secondaryColor,
-        linkScope: 'scroll',
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: _buildSelectableText(
+              _chapterIndex,
+              index,
+              0,
+              block.text.length,
+              true,
+              block,
+              settings,
+              textColor,
+              secondaryColor,
+              linkScope: 'scroll',
+            ),
+          ),
+          SizedBox(
+            width: _commentRailWidth,
+            child: Align(
+              alignment: Alignment.topRight,
+              child: _buildCommentRail(chapter, index),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1274,12 +1498,14 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     final pageHeight = math.max(160.0, constraints.maxHeight - safeTop - safeBottom - 12);
     final key = '$_chapterIndex|${settings.fontSize}|${settings.chineseFontId}|${settings.englishFontId}|'
         '${settings.lineHeight}|${settings.paragraphSpacing}|${settings.margin}|'
-        '${pageWidth.toStringAsFixed(1)}|${pageHeight.toStringAsFixed(1)}|$_imageDimVersion';
+        '${pageWidth.toStringAsFixed(1)}|${pageHeight.toStringAsFixed(1)}|$_imageDimVersion|'
+        '${(pageWidth - _commentRailWidth).toStringAsFixed(1)}';
     if (key != _paginationKey || _pageController == null) {
       _pages = ReaderPaginator.paginate(
         chapter: chapter,
         settings: settings,
-        contentWidth: pageWidth,
+        // 右侧固定留出段评气泡栏，分页测量与渲染使用同一宽度。
+        contentWidth: math.max(80.0, pageWidth - _commentRailWidth),
         pageHeight: pageHeight,
         imageSizes: _imageSizes,
       );
@@ -1343,23 +1569,25 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
         child: Text('本章暂无正文', style: TextStyle(color: secondaryColor, fontSize: 15)),
       );
     }
-    return ClipRect(
-      child: SizedBox(
-        width: pageWidth,
-        height: pageHeight,
-        child: OverflowBox(
-          alignment: Alignment.topLeft,
-          minWidth: pageWidth,
-          maxWidth: pageWidth,
-          minHeight: 0,
-          maxHeight: double.infinity,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final unit in page.units)
-                _buildPageUnit(chapter, unit, settings, textColor, secondaryColor),
-            ],
+    return _buildSelectionArea(
+      ClipRect(
+        child: SizedBox(
+          width: pageWidth,
+          height: pageHeight,
+          child: OverflowBox(
+            alignment: Alignment.topLeft,
+            minWidth: pageWidth,
+            maxWidth: pageWidth,
+            minHeight: 0,
+            maxHeight: double.infinity,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final unit in page.units)
+                  _buildPageUnit(chapter, unit, settings, textColor, secondaryColor),
+              ],
+            ),
           ),
         ),
       ),
@@ -1412,17 +1640,31 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
     }
     return Padding(
       padding: EdgeInsets.only(left: inset, right: inset, bottom: unit.spacingAfter),
-      child: _buildSelectableText(
-        _chapterIndex,
-        unit.blockIndex,
-        unit.startChar,
-        unit.endChar,
-        unit.isBlockStart,
-        block,
-        settings,
-        textColor,
-        secondaryColor,
-        linkScope: 'page',
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: _buildSelectableText(
+              _chapterIndex,
+              unit.blockIndex,
+              unit.startChar,
+              unit.endChar,
+              unit.isBlockStart,
+              block,
+              settings,
+              textColor,
+              secondaryColor,
+              linkScope: 'page',
+            ),
+          ),
+          SizedBox(
+            width: _commentRailWidth,
+            child: Align(
+              alignment: Alignment.topRight,
+              child: _buildCommentRail(chapter, unit.blockIndex, show: unit.isBlockStart),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1610,8 +1852,11 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsService>().reader;
-    final bookTitle =
-        context.select<LibraryService, String?>((l) => l.byId(widget.bookId)?.title);
+    final shelfInfo = context.select<LibraryService, ({String? title, int commentCount})>((l) {
+      final b = l.byId(widget.bookId);
+      return (title: b?.title, commentCount: b?.paragraphComments.length ?? 0);
+    });
+    final bookTitle = shelfInfo.title;
     if (_loading) {
       return Scaffold(
         backgroundColor: Color(settings.backgroundColor),
@@ -1675,6 +1920,9 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                 }
                 _scrollInitialAlignment = 0.0;
                 _scrollAtBottom = false;
+                _scrollAtTop = false;
+                _selectionText = '';
+                _commentTargets.clear();
               }
               final layoutWidth = constraints.maxWidth;
               final contentWidget = mode == PageTurnMode.scroll

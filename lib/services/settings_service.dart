@@ -113,15 +113,18 @@ class SettingsService extends ChangeNotifier {
 
   /// 阅读页「深色/浅色」一键切换。
   void toggleReaderDark() {
+    final wasDark = isDarkBackground(_reader.backgroundColor);
     updateReader((r) {
       if (isDarkBackground(r.backgroundColor)) {
         return r.copyWith(backgroundColor: r.lastLightBackground);
       }
       return r.copyWith(
         lastLightBackground: r.backgroundColor,
-        backgroundColor: 0xFF1E1E1E,
+        backgroundColor: ReaderSettings.darkBackgroundColor,
       );
     });
+    // 整个应用一起切换深/浅色，而不是只换阅读页背景。
+    setThemeMode(wasDark ? AppThemeMode.light : AppThemeMode.dark);
   }
 
   /// 保存到自定义背景收藏位（0~9）。

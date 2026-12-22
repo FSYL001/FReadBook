@@ -31,20 +31,12 @@ class GroupFolderCard extends StatelessWidget {
       return Expanded(
         child: Padding(
           padding: const EdgeInsets.all(2.5),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(5),
-            child: book == null
-                ? Container(
-                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.menu_book_outlined,
-                      size: 15,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.3),
-                    ),
-                  )
-                : BookCover(book: book),
-          ),
+          child: book == null
+              ? const SizedBox.expand()
+              : ClipRRect(
+                  borderRadius: BorderRadius.circular(5),
+                  child: BookCover(book: book),
+                ),
         ),
       );
     }
@@ -60,52 +52,48 @@ class GroupFolderCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: Column(
+            child: Stack(
               children: [
-                // 文件夹页签
-                Padding(
-                  padding: const EdgeInsets.only(left: 4),
-                  child: Container(
-                    width: 62,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: folderColor,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(8),
-                        topRight: Radius.circular(8),
-                      ),
-                      border: Border(
-                        top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
-                        left: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
-                        right: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
-                      ),
-                    ),
-                    child: Icon(Icons.folder_outlined, size: 13, color: scheme.primary),
-                  ),
-                ),
-                Expanded(
+                Positioned.fill(
                   child: Container(
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: folderColor,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(0),
-                        topRight: Radius.circular(10),
-                        bottomLeft: Radius.circular(10),
-                        bottomRight: Radius.circular(10),
-                      ),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: scheme.outlineVariant.withValues(alpha: 0.7),
                       ),
                     ),
-                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                    child: Column(
-                      children: [
-                        Expanded(child: Row(children: [cell(0), cell(1)])),
-                        const SizedBox(height: 3),
-                        Expanded(child: Row(children: [cell(2), cell(3)])),
-                      ],
+                    // 空分组就是纯空白文件夹，不放占位封面。
+                    child: preview.isEmpty
+                        ? const SizedBox.expand()
+                        : Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Column(
+                              children: [
+                                Expanded(child: Row(children: [cell(0), cell(1)])),
+                                const SizedBox(height: 3),
+                                Expanded(child: Row(children: [cell(2), cell(3)])),
+                              ],
+                            ),
+                          ),
+                  ),
+                ),
+                // 文件夹图标放在封面右上角。
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh.withValues(alpha: 0.94),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.8),
+                      ),
                     ),
+                    child: Icon(Icons.folder_outlined, size: 15, color: scheme.primary),
                   ),
                 ),
               ],

@@ -119,7 +119,7 @@ void main() {
 
     await openBook(tester);
     expect(find.byType(ReaderPage), findsOneWidget);
-    expect(find.byType(SelectableText), findsWidgets);
+    expect(find.byType(SelectionArea), findsWidgets);
 
     // 点中央显示菜单
     final readerCenter = tester.getCenter(find.byType(ReaderPage));
@@ -361,8 +361,8 @@ void main() {
     await tester.pump();
 
     bool chapter2Visible() => tester
-        .widgetList<SelectableText>(find.byType(SelectableText))
-        .any((s) => (s.textSpan?.toPlainText() ?? '').contains('这是第二章的内容'));
+        .widgetList<Text>(find.byType(Text))
+        .any((s) => (s.textSpan?.toPlainText() ?? s.data ?? '').contains('这是第二章的内容'));
 
     // 短章节整章在屏幕内，底部直接显示“继续下滑进入下一章”
     expect(find.text('继续下滑进入下一章'), findsOneWidget);
@@ -372,6 +372,136 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 300));
     expect(chapter2Visible(), isTrue);
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('分页模式：点击、上下滑动、滚轮都能跨章来回无缝翻页', (tester) async {
+    setSurface(tester, const Size(700, 700));
+    services.settings.updateReader((r) => r.copyWith(pageTurnMode: PageTurnMode.slide));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('短书').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    bool readerHas(String text) => tester
+        .widgetList<Text>(find.byType(Text))
+        .any((s) => (s.textSpan?.toPlainText() ?? s.data ?? '').contains(text));
+    bool chapterOneVisible() => readerHas('这是第一段的结束');
+    bool chapterTwoVisible() => readerHas('这是第二章的内容');
+    Future<void> settleTurn() async {
+      await tester.pump(const Duration(milliseconds: 360));
+    }
+
+    expect(chapterOneVisible(), isTrue);
+    // 点右侧 → 下一张（跨到第二章）
+    await tester.tapAt(const Offset(630, 300));
+    await settleTurn();
+    expect(chapterTwoVisible(), isTrue);
+
+    // 下滑（回到上一张）→ 跨回第一章
+    await tester.dragFrom(const Offset(350, 240), const Offset(0, 220));
+    await settleTurn();
+    expect(chapterOneVisible(), isTrue);
+
+    // 滚轮向下 → 跨到第二章；向上 → 跨回第一章
+    final pointer = TestPointer(tester.nextPointer, ui.PointerDeviceKind.mouse);
+    final center = tester.getCenter(find.byType(ReaderPage));
+    await tester.sendEventToBinding(pointer.hover(center));
+    await tester.pump();
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 60)));
+    await settleTurn();
+    expect(chapterTwoVisible(), isTrue);
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -60)));
+    await settleTurn();
+    expect(chapterOneVisible(), isTrue);
+
+    // 上滑 → 下一张（跨到第二章）
+    await tester.dragFrom(const Offset(350, 380), const Offset(0, -220));
+    await settleTurn();
+    expect(chapterTwoVisible(), isTrue);
+    // 点左侧 → 上一张（跨回第一章）
+    await tester.tapAt(const Offset(70, 300));
+    await settleTurn();
+    expect(chapterOneVisible(), isTrue);
+    // 左滑 → 下一张；右滑 → 上一张，同样跨章来回
+    await tester.dragFrom(const Offset(520, 300), const Offset(-220, 0));
+    await settleTurn();
+    expect(chapterTwoVisible(), isTrue);
+    await tester.dragFrom(const Offset(180, 300), const Offset(220, 0));
+    await settleTurn();
+    expect(chapterOneVisible(), isTrue);
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('分页模式：多页章节从第一章末页翻到第二章，再翻回第一章末页', (tester) async {
+    setSurface(tester, const Size(700, 700));
+    services.settings.updateReader((r) => r.copyWith(pageTurnMode: PageTurnMode.slide));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    bool readerHas(String text) => tester
+        .widgetList<Text>(find.byType(Text))
+        .any((s) => (s.textSpan?.toPlainText() ?? s.data ?? '').contains(text));
+    Future<void> settleTurn() async {
+      await tester.pump(const Duration(milliseconds: 360));
+    }
+
+    // 连续向后翻页，直到越过章节边界进入第二章首页。
+    for (var i = 0; i < 90 && !readerHas('重逢后的第1段内容'); i++) {
+      await tester.tapAt(const Offset(630, 300));
+      await settleTurn();
+    }
+    expect(readerHas('重逢后的第1段内容'), isTrue);
+
+    // 在第二章首页下滑：回到第一章最后一页（不是第一章第一页）。
+    await tester.dragFrom(const Offset(350, 240), const Offset(0, 220));
+    await settleTurn();
+    expect(readerHas('第60段测试内容'), isTrue);
+    expect(readerHas('第1段测试内容'), isFalse);
+
+    // 再上滑一次回到第二章首页。
+    await tester.dragFrom(const Offset(350, 380), const Offset(0, -220));
+    await settleTurn();
+    expect(readerHas('重逢后的第1段内容'), isTrue);
+
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('滚动模式：章节开头继续向上滚动进入上一章末尾', (tester) async {
+    setSurface(tester, const Size(700, 700));
+    services.library.updateProgress(
+      book.id,
+      chapterIndex: 1,
+      charOffset: 0,
+      chapterProgress: 0,
+    );
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    bool readerHas(String text) => tester
+        .widgetList<Text>(find.byType(Text))
+        .any((s) => (s.textSpan?.toPlainText() ?? s.data ?? '').contains(text));
+    expect(readerHas('重逢后的第1段内容'), isTrue);
+
+    final pointer = TestPointer(tester.nextPointer, ui.PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(tester.getCenter(find.byType(ReaderPage))));
+    await tester.pump();
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -120)));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(readerHas('第60段测试内容'), isTrue);
+    expect(readerHas('重逢后的第1段内容'), isFalse);
 
     await exitReaderByBack(tester);
     expect(find.byType(ReaderPage), findsNothing);

@@ -108,7 +108,7 @@ const List<ReaderBackgroundPreset> readerBackgroundPresets = [
   ReaderBackgroundPreset('米黄', 0xFFF4ECD8),
   ReaderBackgroundPreset('护眼绿', 0xFFDDE8D5),
   ReaderBackgroundPreset('灰', 0xFFE9E9E7),
-  ReaderBackgroundPreset('深色', 0xFF1E1E1E),
+  ReaderBackgroundPreset('深色', ReaderSettings.darkBackgroundColor),
   ReaderBackgroundPreset('纯黑', 0xFF000000),
 ];
 
@@ -152,6 +152,10 @@ int readerSecondaryTextColor(int background) =>
 
 /// 阅读设置（全局共享，立即生效并持久化，包含在导出数据中）。
 class ReaderSettings {
+  /// 深色模式背景（替换旧版近黑 #1E1E1E）。
+  static const int darkBackgroundColor = 0xFF262626;
+  static const int legacyDarkBackgroundColor = 0xFF1E1E1E;
+
   final double fontSize;
   final String chineseFontId;
   final String englishFontId;
@@ -239,7 +243,8 @@ class ReaderSettings {
         if (v is num) custom[i] = v.toInt();
       }
     }
-    final bg = (json['backgroundColor'] as num?)?.toInt() ?? 0xFFFAF8F5;
+    final rawBg = (json['backgroundColor'] as num?)?.toInt() ?? 0xFFFAF8F5;
+    final bg = rawBg == legacyDarkBackgroundColor ? darkBackgroundColor : rawBg;
     return ReaderSettings(
       fontSize: ((json['fontSize'] as num?)?.toDouble() ?? 19).clamp(minFontSize, maxFontSize),
       chineseFontId: json['chineseFontId'] as String? ?? 'noto_serif_sc',

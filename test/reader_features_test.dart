@@ -1,10 +1,15 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:novelreader/app.dart';
 import 'package:novelreader/core/app_config.dart';
+import 'package:novelreader/models/app_settings.dart';
 import 'package:novelreader/models/book.dart';
+import 'package:novelreader/models/chapter.dart';
 import 'package:novelreader/screens/reader/reader_page.dart';
 import 'package:novelreader/services/app_services.dart';
 
@@ -14,6 +19,7 @@ void main() {
   late Directory tempDir;
   late AppServices services;
   late Book book;
+  late BookContent content;
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('freadbook_features_');
@@ -21,7 +27,7 @@ void main() {
     final bytes = buildEpubFixture(title: '链接测试书', withLinks: true);
     final parsed = await services.importer.parseBytes(bytes, '链接测试书.epub');
     book = (await services.library.importParsed(parsed, bytes)).book;
-    await services.library.loadContent(book);
+    content = await services.library.loadContent(book);
   });
 
   tearDown(() async {
@@ -88,7 +94,7 @@ void main() {
     expect(find.byType(ReaderPage), findsOneWidget);
 
     final target = find.byWidgetPredicate(
-      (w) => w is SelectableText && (w.textSpan?.toPlainText().contains('第一段有') ?? false),
+      (w) => w is Text && (w.textSpan?.toPlainText().contains('第一段有') ?? false),
     );
     expect(target, findsOneWidget);
     final rect = tester.getRect(target);
@@ -131,7 +137,7 @@ void main() {
     await openBook(tester);
 
     final linkBlock = find.byWidgetPredicate(
-      (w) => w is SelectableText && (w.textSpan?.toPlainText().contains('跳到第二章锚点') ?? false),
+      (w) => w is Text && (w.textSpan?.toPlainText().contains('跳到第二章锚点') ?? false),
     );
     expect(linkBlock, findsOneWidget);
     await tester.tapAt(tester.getCenter(linkBlock));
@@ -141,11 +147,129 @@ void main() {
     expect(after.currentChapter, 1);
     expect(after.currentOffset, greaterThan(0));
     final visible = tester
-        .widgetList<SelectableText>(find.byType(SelectableText))
-        .map((s) => s.textSpan?.toPlainText() ?? '')
+        .widgetList<Text>(find.byType(Text))
+        .map((s) => s.textSpan?.toPlainText() ?? s.data ?? '')
         .join('\n');
     expect(visible.contains('锚点之后的文字'), isTrue);
 
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('跨段选择不显示段评，单段选区才显示段评', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    setSurface(tester, const Size(1000, 860));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    final first = find.byWidgetPredicate(
+      (w) => w is Text && (w.textSpan?.toPlainText().contains('第一段有') ?? false),
+    );
+    final second = find.byWidgetPredicate(
+      (w) => w is Text && (w.textSpan?.toPlainText().contains('第二段') ?? false),
+    );
+    final r1 = tester.getRect(first);
+    final r2 = tester.getRect(second);
+    // 从第一段靠后的字拖到第二段开头，形成跨段选区。
+    final g = await tester.startGesture(
+      Offset(r1.left + 220, r1.center.dy),
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    await g.moveTo(Offset(r2.left + 55, r2.center.dy));
+    await tester.pump(const Duration(milliseconds: 100));
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 150));
+    // 右键呼出选区菜单。
+    final right = await tester.startGesture(
+      Offset(r2.left + 55, r2.center.dy),
+      kind: ui.PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
+    await right.up();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('复制'), findsWidgets);
+    expect(find.text('分享'), findsWidgets);
+    expect(find.text('笔记'), findsWidgets);
+    expect(find.text('段评'), findsNothing);
+
+    await tester.tapAt(const Offset(995, 845));
+    await pumpFrames(tester);
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('有段评的段落显示评论气泡和数量，点开可查看并继续评论', (tester) async {
+    setSurface(tester, const Size(1000, 860));
+    final chapter = content.chapters[0];
+    final blockIndex = chapter.blocks.indexWhere((b) => b.text.contains('第一段有'));
+    expect(blockIndex, greaterThanOrEqualTo(0));
+    final block = chapter.blocks[blockIndex];
+    final offset = chapter.offsetForBlock(blockIndex);
+    services.library.addParagraphComment(
+      book.id,
+      chapterIndex: 0,
+      charOffset: offset,
+      chapterTitle: chapter.title,
+      paragraphText: block.text.trim(),
+      content: '第一条段评',
+    );
+
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+
+    final icon = find.byIcon(Icons.mode_comment_rounded);
+    expect(icon, findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    await tester.tapAt(tester.getCenter(icon));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('段评'), findsWidgets);
+    expect(find.text('第一条段评'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '第二条段评');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发表段评'));
+    await pumpFrames(tester);
+    final comments = services.library.byId(book.id)!.paragraphComments;
+    expect(comments.length, 2);
+    expect(find.text('第二条段评'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('关闭'));
+    await pumpFrames(tester);
+    expect(find.text('2'), findsOneWidget);
+    await exitReaderByBack(tester);
+    expect(find.byType(ReaderPage), findsNothing);
+  });
+
+  testWidgets('阅读页深色/浅色切换整个应用主题，深色使用 #262626', (tester) async {
+    setSurface(tester, const Size(1000, 880));
+    await tester.pumpWidget(ReadingApp(services: services));
+    await tester.pumpAndSettle();
+    await openBook(tester);
+    await tester.tapAt(tester.getCenter(find.byType(ReaderPage)));
+    await pumpFrames(tester);
+    expect(find.text('深色'), findsOneWidget);
+    await tester.tap(find.text('深色'));
+    await pumpFrames(tester);
+    expect(services.settings.app.themeMode, AppThemeMode.dark);
+    expect(services.settings.reader.backgroundColor, 0xFF262626);
+    expect(
+      Theme.of(tester.element(find.byType(ReaderPage))).brightness,
+      Brightness.dark,
+    );
+    expect(find.text('浅色'), findsOneWidget);
+    await tester.tap(find.text('浅色'));
+    await pumpFrames(tester);
+    expect(services.settings.app.themeMode, AppThemeMode.light);
+    expect(services.settings.reader.backgroundColor, 0xFFFAF8F5);
+    expect(
+      Theme.of(tester.element(find.byType(ReaderPage))).brightness,
+      Brightness.light,
+    );
     await exitReaderByBack(tester);
     expect(find.byType(ReaderPage), findsNothing);
   });
